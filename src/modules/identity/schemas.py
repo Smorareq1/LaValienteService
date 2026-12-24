@@ -115,6 +115,12 @@ class UserStatusUpdate(BaseModel):
     is_active: bool
 
 
+class UserPasswordSet(BaseModel):
+    """A new password chosen by an administrator on someone else's behalf."""
+
+    new_password: str = Field(min_length=8, max_length=128)
+
+
 class CurrentUserRead(BaseModel):
     id: UUID
     username: str

@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     notifications_backend: str = "console"
 
     #: Origins allowed to call this API *from a browser*. Empty by default and
-    #: that is the right answer today: the Flutter app is not a browser and no
+    #: that is the right answer today: the Android app is not a browser and no
     #: same-origin rule applies to it. Empty means no CORS headers at all, which
     #: is stricter than sending permissive ones "just in case"; the day there is
     #: a web screen, this variable is what turns it on.

@@ -110,6 +110,10 @@ class Expense(SyncableMixin, Base):
         default=ExpenseStatus.PAID,
         index=True,
     )
+    #: The day the money left, when that is not `expense_date`: something owed on
+    #: Saturday and paid on Thursday costs Saturday and comes out of Thursday's
+    #: drawer. Empty means "that same day", so it is only ever set on a late one.
+    paid_on: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     employee_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("employees.id"), nullable=True, index=True
     )
@@ -137,3 +141,8 @@ class Expense(SyncableMixin, Base):
     @property
     def is_paid(self) -> bool:
         return self.status is ExpenseStatus.PAID
+
+    @property
+    def drawer_date(self) -> date | None:
+        """The day whose drawer this came out of, or `None` while it is owed."""
+        return (self.paid_on or self.expense_date) if self.is_paid else None

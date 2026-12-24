@@ -117,10 +117,19 @@ papel donde escribe**:
 
 - Corregir o anular una boleta consulta **la fecha de la boleta**: eso sí cambia
   lo que aquel día valió.
-- Entregar ropa y cobrar consultan **hoy**: la entrega del miércoles es del
-  miércoles aunque la ropa entrara el lunes y el lunes esté cerrado. El dinero de
-  un pago cae siempre en la hoja de hoy.
-- Un gasto, una venta de mostrador o una jornada consultan su propia fecha.
+- Entregar ropa y cobrar consultan **el día en que se hace**: la entrega del
+  miércoles es del miércoles aunque la ropa entrara el lunes y el lunes esté
+  cerrado. Por HTTP ese día es hoy; por sincronización, el del `client_ts` (§7).
+- Deshacer una entrega (`/reopen`) o un cobro (`DELETE …/payments/{id}`) consulta
+  **el día en que pasó**: mientras ese día siga abierto se puede corregir; una vez
+  cerrado, el dinero ya se contó.
+- Una venta de mostrador o una jornada consultan su propia fecha.
+- Un gasto está en dos días: el que lo debió (`expense_date`, que cuenta el costo)
+  y el que lo pagó (`paid_on`, que cuenta el efectivo). Cambiar el monto, la fecha,
+  la categoría o el concepto consulta el primero; cómo y cuándo se pagó, el
+  segundo. Por eso un gasto que quedó `pending` se puede pagar aunque su día ya
+  esté cerrado: `PATCH` con `status: "paid"`. `paid_on` vacío en la respuesta
+  significa «el mismo día»; al pagarlo sin decir cuándo, es hoy.
 
 Reabrir un día (`POST /daily-close/{id}/reopen`, solo administrador) levanta el
 candado y deja rastro; el acta reabierta se conserva y obliga a volver a cerrar.
@@ -156,15 +165,29 @@ Cada resultado vuelve con uno de cuatro estados:
 | `rejected` | Una regla dijo que no: sin existencias, día cerrado, boleta duplicada, permiso ausente. | A la cola de revisión, sin nada que comparar. |
 | `conflict` | **Solo** una `base_version` vieja. | A la cola, con las dos versiones lado a lado. |
 
+Una operación se aplica entera o no se aplica: si una entrega se rechaza, el cobro
+que traía tampoco queda escrito. Y el rechazo es de **esa** operación; las demás
+del lote siguen su curso.
+
 Esa distinción es la razón de que `conflict` esté reservado: es el único caso que
 una persona resuelve mirando dos versiones. Todo lo demás se arregla de otra
 manera, y ofrecerle una comparación sería ofrecerle lo único que ahí no sirve.
+
+**La hora es la del mostrador.** Un cobro, una entrega, una anulación o una venta
+que llegan por aquí se anotan con el `client_ts` de la operación, no con la hora en
+que hubo señal: los Q50 del lunes en la noche son de la caja del lunes aunque el
+teléfono los suba el martes. La palabra del teléfono se toma mientras sea creíble;
+si cae en el futuro, hace más de treinta días o en un día ya cerrado, cuenta como
+ahora.
 
 **`GET /sync/pull`** baja los cambios desde un `cursor` (`sync_seq`) en páginas de
 hasta `page_size`. Cada cambio trae `entity`, `id`, `version`, `sync_seq`,
 `deleted` y `data`. Una baja viaja como lápida (`deleted: true`), no como
 ausencia, para que un dispositivo sepa que algo dejó de existir en vez de
 suponerlo.
+
+Los `sync_seq` se reparten en el orden en que las escrituras se confirman. Un
+cursor que ya pasó por el 120 no se pierde un 119 que se confirmó después.
 
 Ambas respuestas pueden traer `device_directive: "wipe"`: el dispositivo fue
 revocado y debe borrar su copia local.
@@ -220,6 +243,7 @@ con estar autenticado.
 | `POST` | `/api/v1/authorization/roles` | `authorization.roles.manage` |
 | `PUT` | `/api/v1/authorization/roles/{role_id}/permissions` | `authorization.roles.manage` |
 | `PATCH` | `/api/v1/authorization/users/{user_id}` | `authorization.users.manage` |
+| `PUT` | `/api/v1/authorization/users/{user_id}/password` | `authorization.users.manage` |
 | `PUT` | `/api/v1/authorization/users/{user_id}/roles` | `authorization.users.manage` |
 | `PUT` | `/api/v1/authorization/users/{user_id}/permissions` | `authorization.users.manage` |
 
@@ -296,8 +320,10 @@ con estar autenticado.
 | `PUT` | `/api/v1/orders/{order_id}` | `orders.update` |
 | `POST` | `/api/v1/orders/{order_id}/status` | `orders.update` |
 | `POST` | `/api/v1/orders/{order_id}/deliver` | `orders.deliver` |
+| `POST` | `/api/v1/orders/{order_id}/reopen` | `orders.deliver` |
 | `POST` | `/api/v1/orders/{order_id}/cancel` | `orders.cancel` |
 | `POST` | `/api/v1/orders/{order_id}/payments` | `orders.collect_payment` |
+| `DELETE` | `/api/v1/orders/{order_id}/payments/{payment_id}` | `orders.collect_payment` |
 
 ### Promotions
 

@@ -9,7 +9,7 @@ No database. The fake repository below stands in for one, and it stamps the
 columns PostgreSQL would fill on flush.
 """
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -786,6 +786,47 @@ class TestProducts:
 
         assert read.is_active is False
         assert product.deleted_at is None
+
+
+class TestWhenItWasSold:
+    async def test_a_sale_made_without_signal_keeps_its_hour(self) -> None:
+        service, repository = make_service()
+        product = make_product(repository)
+        make_lot(repository, product, number=7, available="10.00")
+        earlier = datetime.now(UTC) - timedelta(hours=5)
+
+        sale = await service.create_sale(
+            sale_of(product, "2.00"), actor=ACTOR, occurred_at=earlier
+        )
+
+        assert sale.created_at == earlier
+        assert [move.created_at for move in repository.movements] == [earlier]
+
+    async def test_a_clock_in_the_future_is_not_believed(self) -> None:
+        service, repository = make_service()
+        product = make_product(repository)
+        make_lot(repository, product, number=7, available="10.00")
+
+        sale = await service.create_sale(
+            sale_of(product, "2.00"),
+            actor=ACTOR,
+            occurred_at=datetime.now(UTC) + timedelta(days=1),
+        )
+
+        assert datetime.now(UTC) - sale.created_at < timedelta(seconds=5)
+
+    async def test_voiding_keeps_its_hour_too(self) -> None:
+        service, repository = make_service()
+        product = make_product(repository)
+        make_lot(repository, product, number=7, available="10.00")
+        sale = await service.create_sale(sale_of(product, "2.00"), actor=ACTOR)
+        earlier = datetime.now(UTC) - timedelta(minutes=20)
+
+        await service.cancel_sale(
+            sale.id, SupplySaleCancel(reason="Error"), actor=ACTOR, occurred_at=earlier
+        )
+
+        assert sale.cancelled_at == earlier
 
 
 class TestTheDateLock:

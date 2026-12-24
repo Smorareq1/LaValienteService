@@ -24,6 +24,9 @@ from src.modules.orders.models import (
     PaymentMethod,
 )
 
+#: First half of the advisory lock that numbers a day; the second is the day.
+DAILY_NUMBER_LOCK = 4_200_001
+
 
 def serial_key(value: str | None) -> str | None:
     """A booklet serial reduced to what two people writing it would agree on.
@@ -109,7 +112,15 @@ class OrdersRepository:
         day, and the unique constraint plus a retry is cheaper than a hot row
         (D11). Cancelled and archived tickets still count — a correlative that
         gets reused stops being a reference.
+
+        One at a time per day, held until the commit. The retry alone was enough
+        for two counters typing; it is not when the signal comes back and every
+        phone sends its morning at once, and a ticket that ran out of tries
+        came back *rejected* — asking a person to decide something about it.
         """
+        await self.session.execute(
+            select(func.pg_advisory_xact_lock(DAILY_NUMBER_LOCK, order_date.toordinal()))
+        )
         highest = await self.session.scalar(
             select(func.max(Order.daily_number)).where(Order.order_date == order_date)
         )
@@ -363,8 +374,14 @@ class OrdersRepository:
         self.session.add(instance)
 
     def expunge(self, instance: object) -> None:
-        """Drop a staged object (and its lines) from the session."""
-        self.session.expunge(instance)
+        """Drop a staged object (and its lines) from the session, if still there.
+
+        Rolling back a savepoint already evicts what was inserted inside it, and
+        expunging it a second time raises — which turned two phones taking a
+        ticket in the same second into a 500 instead of a retry.
+        """
+        if instance in self.session:
+            self.session.expunge(instance)
 
     @asynccontextmanager
     async def savepoint(self) -> AsyncIterator[None]:

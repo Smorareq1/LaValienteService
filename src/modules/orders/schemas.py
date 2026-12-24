@@ -172,6 +172,16 @@ class OrderDeliver(BaseModel):
     payment: OrderPaymentCreate | None = None
 
 
+class OrderPaymentVoid(BaseModel):
+    """Take back a payment that was recorded by mistake.
+
+    Names the ticket for the same reason `OrderPaymentPush` does: a sync
+    operation has no path to carry it in.
+    """
+
+    order_id: UUID
+
+
 class OrderCancel(BaseModel):
     #: Mandatory: a voided ticket with no reason is one nobody can account for.
     reason: str = Field(min_length=3, max_length=500)

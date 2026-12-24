@@ -72,8 +72,8 @@ def add_up(*, orders: Split, supplies: Split, expenses: Decimal, paid_expenses: 
     `expenses` is everything the day owes and `paid_expenses` only what has
     actually left, which is not the same number: the sheet's "pago atrasado"
     counts against the day — the paper writes it down — while the drawer never
-    saw it. The net total uses the first, the arqueo the second, and a day with
-    nothing pending makes them agree.
+    saw it, and settling it later takes the cash out of a day it did not cost.
+    The net total uses the first and the arqueo the second.
     """
     income_total = money(orders.total + supplies.total)
     return DayTotals(

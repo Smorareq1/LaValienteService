@@ -6,6 +6,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from pydantic import ValidationError
+from sqlalchemy.exc import DataError, IntegrityError
 
 from src.core.exceptions import (
     AuthorizationError,
@@ -27,6 +28,7 @@ from src.modules.orders.schemas import (
     OrderCreate,
     OrderDeliver,
     OrderPaymentPush,
+    OrderPaymentVoid,
     OrderStatusChange,
     OrderUpdate,
 )
@@ -188,8 +190,9 @@ class SyncService:
         self._warn_on_clock_skew(device, operation)
 
         try:
-            self._authorize(user, operation)
-            server_version, server_data, warnings = await self._dispatch(user, operation)
+            async with self.repository.all_or_nothing():
+                self._authorize(user, operation)
+                server_version, server_data, warnings = await self._dispatch(user, operation)
         except StaleVersionError as error:
             # The only outcome the plan calls a conflict (Plan 0004 §8): the row
             # moved while the device was away, and the two versions have to be put
@@ -216,6 +219,23 @@ class SyncService:
         except (DomainError, ValidationError, ValueError) as error:
             return await self._record(
                 device, user, operation, OperationStatus.REJECTED, reason=str(error)
+            )
+        except (IntegrityError, DataError):
+            # The schema caught what no rule did — a reference to a row that is
+            # not there, most likely. Left to escape it would answer 500 for the
+            # whole batch, and the device would resend that same batch forever.
+            logger.exception(
+                "sync.rejected_by_schema entity=%s op_type=%s op_id=%s",
+                operation.entity,
+                operation.op_type,
+                operation.op_id,
+            )
+            return await self._record(
+                device,
+                user,
+                operation,
+                OperationStatus.REJECTED,
+                reason="The change does not fit what is already stored.",
             )
 
         return await self._record(
@@ -308,7 +328,9 @@ class SyncService:
                 creation = OrderCreate.model_validate(
                     {**operation.payload, "id": operation.entity_id}
                 )
-                order, warnings = await self.orders.create(creation, actor=user)
+                order, warnings = await self.orders.create(
+                    creation, actor=user, occurred_at=operation.client_ts
+                )
                 if creation.scan_id is not None and self.scans is not None:
                     # After the order is saved, never before: the corrections
                     # metric of D7 is a nice-to-have and the ticket is not.
@@ -333,21 +355,41 @@ class SyncService:
 
             case ("order", "deliver"):
                 delivery = OrderDeliver.model_validate(operation.payload)
-                order = await self.orders.deliver(operation.entity_id, delivery, actor=user)
+                order = await self.orders.deliver(
+                    operation.entity_id, delivery, actor=user, occurred_at=operation.client_ts
+                )
                 return order.version, self._serialize("order", order), []
 
             case ("order", "cancel"):
                 cancellation = OrderCancel.model_validate(operation.payload)
-                order = await self.orders.cancel(operation.entity_id, cancellation, actor=user)
+                order = await self.orders.cancel(
+                    operation.entity_id,
+                    cancellation,
+                    actor=user,
+                    occurred_at=operation.client_ts,
+                )
+                return order.version, self._serialize("order", order), []
+
+            case ("order", "reopen"):
+                order = await self.orders.reopen(operation.entity_id, actor=user)
                 return order.version, self._serialize("order", order), []
 
             case ("order_payment", "create"):
                 push = OrderPaymentPush.model_validate(
                     {**operation.payload, "id": operation.entity_id}
                 )
-                order = await self.orders.add_payment(push.order_id, push, actor=user)
+                order = await self.orders.add_payment(
+                    push.order_id, push, actor=user, occurred_at=operation.client_ts
+                )
                 payment = next(
                     row for row in order.payments if row.id == operation.entity_id
+                )
+                return payment.version, self._serialize("order_payment", payment), []
+
+            case ("order_payment", "void"):
+                voided = OrderPaymentVoid.model_validate(operation.payload)
+                payment = await self.orders.void_payment(
+                    voided.order_id, operation.entity_id, actor=user
                 )
                 return payment.version, self._serialize("order_payment", payment), []
 
@@ -465,12 +507,17 @@ class SyncService:
                 creation = SupplySaleCreate.model_validate(
                     {**operation.payload, "id": operation.entity_id}
                 )
-                sale = await self.inventory.create_sale(creation, actor=user)
+                sale = await self.inventory.create_sale(
+                    creation, actor=user, occurred_at=operation.client_ts
+                )
 
             case "cancel":
                 cancellation = SupplySaleCancel.model_validate(operation.payload)
                 sale = await self.inventory.cancel_sale(
-                    operation.entity_id, cancellation, actor=user
+                    operation.entity_id,
+                    cancellation,
+                    actor=user,
+                    occurred_at=operation.client_ts,
                 )
 
             case _:  # pragma: no cover — _authorize already rejected these

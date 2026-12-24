@@ -77,6 +77,8 @@ class ExpenseUpdate(BaseModel):
     amount: Decimal | None = Field(default=None, gt=0, le=MAX_AMOUNT, decimal_places=2)
     method: PaymentMethod | None = None
     status: ExpenseStatus | None = None
+    #: When a late one was settled. Left out, marking it as paid means today.
+    paid_on: date | None = None
     observations: str | None = Field(default=None, max_length=2000)
 
 
@@ -96,6 +98,8 @@ class ExpenseRead(BaseModel):
     amount: Decimal
     method: PaymentMethod
     status: ExpenseStatus
+    #: Only on an expense paid on a day other than `expense_date`.
+    paid_on: date | None
     employee_id: UUID | None
     employee_name: str | None
     attendance_record_id: UUID | None

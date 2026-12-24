@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Estado** | ✅ Fase 1 completa (2026-08-08) — las diez fases de UI, sin marcadores |
+| **Estado** | 🗄️ Archivado (2026-12-24) — se completó el 2026-08-08; la app en Flutter se retiró y lo reemplaza el [Plan 0008](../0008-app-nativa-ux/PLAN.md) |
 | **Fecha** | 2026-07-27 |
 | **Módulos afectados** | APP Flutter (todas las pantallas de la fase 1); `packages/design_system` |
 | **Depende de** | Planes [0001](../0001-pedidos-diarios/PLAN.md) (API pedidos), [0002](../0002-ui-toma-pedido/PLAN.md) (campos de toma de pedido — se integra aquí como una pantalla del mapa), [0003](../0003-escaneo-boleta-ia/PLAN.md) (escaneo IA), [0004](../0004-sincronizacion-offline/PLAN.md) (offline/sync) y [0005](../0005-registro-diario-cierre/PLAN.md) (personal, inventario, gastos, cierre) |

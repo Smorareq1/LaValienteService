@@ -94,10 +94,19 @@ class FakeInventoryService:
 
 class FakeExpensesService:
     def __init__(
-        self, *, total: Decimal = Decimal("0.00"), paid: Split | None = None
+        self,
+        *,
+        total: Decimal = Decimal("0.00"),
+        paid: Split | None = None,
+        pending: Decimal = Decimal("0.00"),
     ) -> None:
         self.total = total
         self.paid = paid or Split()
+        self.pending = pending
+
+    async def pending_total(self, on_date: date) -> Decimal:
+        del on_date
+        return self.pending
 
     async def expenses_total(self, on_date: date) -> Decimal:
         del on_date
@@ -258,12 +267,27 @@ class TestWarnings:
         """Q200 written down, Q120 actually paid: Q80 the drawer never saw."""
         service, _ = make_service(
             expenses=FakeExpensesService(
-                total=q("200.00"), paid=Split.of([(q("120.00"), CASH)])
+                total=q("200.00"), paid=Split.of([(q("120.00"), CASH)]), pending=q("80.00")
             )
         )
 
         preview = await service.preview(DAY)
 
+        assert "pending_expenses:80.00" in preview.warnings
+
+    async def test_paying_an_older_expense_does_not_hide_what_the_day_owes(self) -> None:
+        """Q80 owed today and Q180 of Saturday's paid today: the cash that left is
+        more than the day cost, and the Q80 are still owed."""
+        service, _ = make_service(
+            expenses=FakeExpensesService(
+                total=q("80.00"), paid=Split.of([(q("180.00"), CASH)]), pending=q("80.00")
+            )
+        )
+
+        preview = await service.preview(DAY)
+
+        assert preview.expenses_total == q("80.00")
+        assert preview.cash_expenses == q("180.00")
         assert "pending_expenses:80.00" in preview.warnings
 
     async def test_none_of_them_stops_the_close(self) -> None:

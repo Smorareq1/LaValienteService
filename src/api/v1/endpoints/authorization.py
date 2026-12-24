@@ -9,6 +9,7 @@ from src.modules.identity.schemas import (
     RoleCreate,
     RolePermissionReplace,
     RoleRead,
+    UserPasswordSet,
     UserPermissionReplace,
     UserRoleReplace,
     UserStatusUpdate,
@@ -95,6 +96,18 @@ async def set_user_status(
 ) -> UserSummaryRead:
     """Turn an account on or off. Accounts are never deleted (Plan 0006 §12)."""
     return await service.set_user_active(current_user, user_id, data.is_active)
+
+
+@router.put(
+    "/users/{user_id}/password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_permission("authorization.users.manage"))],
+)
+async def set_user_password(
+    user_id: UUID, data: UserPasswordSet, service: IdentityServiceDependency
+) -> None:
+    """Set a new password for someone who forgot theirs. Closes their sessions."""
+    await service.set_user_password(user_id, data.new_password)
 
 
 @router.put(

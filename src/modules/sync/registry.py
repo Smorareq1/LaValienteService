@@ -274,6 +274,8 @@ FEED_ENTITIES: tuple[FeedEntity, ...] = (
             "amount",
             "method",
             "status",
+            # Only when it was paid on another day; empty means its own.
+            "paid_on",
             "employee_id",
             "attendance_record_id",
             "product_lot_id",
@@ -395,10 +397,14 @@ OPERATION_PERMISSIONS: dict[tuple[str, str], str] = {
     ("order", "status"): "orders.update",
     ("order", "deliver"): "orders.deliver",
     ("order", "cancel"): "orders.cancel",
+    # Undoing a delivery asks for the permission that made it: whoever handed the
+    # clothes to the wrong person is the one standing there to fix it.
+    ("order", "reopen"): "orders.deliver",
     # Its own entity and not `("order", "payment")`: what the operation creates
     # is a payment, and `entity_id` is the id the device minted for it — which
     # is what makes a retried push idempotent.
     ("order_payment", "create"): "orders.collect_payment",
+    ("order_payment", "void"): "orders.collect_payment",
     # Plan 0005 §6.4. Three of the daily register's tables come back up, and no
     # more: the catalogs behind them are administered online (D11), and closing
     # a day is a decision nobody takes without seeing the whole day first.

@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from src.core.exceptions import AuthorizationError, ConflictError, NotFoundError
+from src.core.security import verify_password
 from src.modules.identity.models import (
     Permission,
     PermissionEffect,
@@ -14,6 +15,7 @@ from src.modules.identity.models import (
     UserPermission,
     UserRole,
 )
+from src.modules.identity.schemas import UserRegistration
 from src.modules.identity.service import WILDCARD_PERMISSION, IdentityService
 
 
@@ -109,6 +111,7 @@ class FakeIdentityRepository:
     def __init__(self, *users: User) -> None:
         self.users = {account.id: account for account in users}
         self.revoked_for: list[UUID] = []
+        self.codes_dropped_for: list[UUID] = []
         self.commits = 0
 
     async def get_user_with_access(self, user_id: UUID) -> User | None:
@@ -116,6 +119,17 @@ class FakeIdentityRepository:
 
     async def revoke_all_sessions(self, user_id: UUID) -> None:
         self.revoked_for.append(user_id)
+
+    async def invalidate_reset_tokens(self, user_id: UUID) -> None:
+        self.codes_dropped_for.append(user_id)
+
+    async def get_user_by_username(self, username: str) -> User | None:
+        return next((u for u in self.users.values() if u.username == username), None)
+
+    def add(self, account: User) -> None:
+        account.id = uuid4()
+        account.is_active = True
+        self.users[account.id] = account
 
     async def commit(self) -> None:
         self.commits += 1
@@ -182,3 +196,32 @@ class TestTurningAnAccountOff:
 
         with pytest.raises(NotFoundError):
             await service_over(repository).set_user_active(admin, uuid4(), False)
+
+
+class TestANewPasswordFromTheAdministrator:
+    async def test_the_new_one_works_and_the_old_sessions_do_not(self) -> None:
+        target = user_with(role_permissions=["orders.read"])
+        repository = FakeIdentityRepository(target)
+
+        await service_over(repository).set_user_password(target.id, "clave-nueva-1")
+
+        assert verify_password("clave-nueva-1", target.password_hash)
+        assert repository.revoked_for == [target.id]
+        assert repository.codes_dropped_for == [target.id]
+
+    async def test_an_unknown_account_is_not_found(self) -> None:
+        with pytest.raises(NotFoundError):
+            await service_over(FakeIdentityRepository()).set_user_password(uuid4(), "clave-1234")
+
+
+class TestRegistering:
+    async def test_the_answer_is_read_back_with_its_access(self) -> None:
+        """Serializing a row nobody re-read was a 500 for an account that existed."""
+        repository = FakeIdentityRepository()
+
+        account = await service_over(repository).register(
+            UserRegistration(username="nueva", password="clave-nueva-1")
+        )
+
+        assert repository.users[account.id] is account
+        assert repository.commits == 1

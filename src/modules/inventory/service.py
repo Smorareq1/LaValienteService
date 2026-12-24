@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Protocol
 from uuid import UUID, uuid4
@@ -11,7 +11,7 @@ from src.core.business_time import business_date
 from src.core.exceptions import ConflictError, NotFoundError
 from src.core.money import money
 from src.modules.customers.service import CustomersService
-from src.modules.daily_close.lock import ClosedDays, ensure_open
+from src.modules.daily_close.lock import ClosedDays, ensure_open, moment_on_the_books
 from src.modules.daily_close.totals import Split
 from src.modules.identity.models import User
 from src.modules.inventory.allocation import (
@@ -407,7 +407,9 @@ class InventoryService:
             page_size=page_size,
         )
 
-    async def create_sale(self, data: SupplySaleCreate, *, actor: User) -> SupplySale:
+    async def create_sale(
+        self, data: SupplySaleCreate, *, actor: User, occurred_at: datetime | None = None
+    ) -> SupplySale:
         """Sell supplies over the counter — the blue rows of the sheet (D2, D5).
 
         The seller sends products and quantities; the lots, the prices and the
@@ -423,6 +425,7 @@ class InventoryService:
         self._check_lines(data)
         sale_date = data.sale_date or business_date()
         await ensure_open(self.closed_days, sale_date)
+        moment = await moment_on_the_books(self.closed_days, occurred_at)
         customer_id = await self._resolve_customer(data.customer_id)
 
         sale = SupplySale(
@@ -434,6 +437,7 @@ class InventoryService:
             reference=data.reference,
             total=ZERO,
             sold_by_id=actor.id,
+            created_at=moment,
         )
 
         items: list[SupplySaleItem] = []
@@ -461,6 +465,7 @@ class InventoryService:
                         unit_price=allocation.unit_price,
                         supply_sale_item_id=item.id,
                         created_by_id=actor.id,
+                        created_at=moment,
                     )
                 )
 
@@ -518,7 +523,12 @@ class InventoryService:
         )
 
     async def cancel_sale(
-        self, sale_id: UUID, data: SupplySaleCancel, *, actor: User
+        self,
+        sale_id: UUID,
+        data: SupplySaleCancel,
+        *,
+        actor: User,
+        occurred_at: datetime | None = None,
     ) -> SupplySale:
         """Void a sale and put the stock back where it came from (§6.3).
 
@@ -532,6 +542,7 @@ class InventoryService:
             raise ConflictError("That sale is already voided.")
         # Voiding takes the money off the sheet of the day it was sold on.
         await ensure_open(self.closed_days, sale.sale_date)
+        moment = await moment_on_the_books(self.closed_days, occurred_at)
 
         returning = await self.repository.get_lots([item.lot_id for item in sale.items])
         lots = {lot.id: lot for lot in returning}
@@ -547,10 +558,11 @@ class InventoryService:
                     supply_sale_item_id=item.id,
                     notes=f"Devolución por anulación de venta: {data.reason}",
                     created_by_id=actor.id,
+                    created_at=moment,
                 )
             )
 
-        sale.cancelled_at = datetime.now(UTC)
+        sale.cancelled_at = moment
         sale.cancelled_by_id = actor.id
         sale.cancel_reason = data.reason
         await self.repository.commit()
