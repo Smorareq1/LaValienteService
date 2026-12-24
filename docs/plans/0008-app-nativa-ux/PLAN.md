@@ -76,8 +76,15 @@ el único color fuerte y se reserva para lo que sigue. Los demás colores solo i
 La **etiqueta de ropa** es el elemento propio: cada boleta se dibuja como una etiqueta con su número,
 porque así la nombra todo el mundo. Los iconos son dibujos de trazo fino en dos tintas, las del
 logo. La limpieza aparece en movimiento y con discreción: agua que se mueve en la lavadora mientras
-hay algo lavándose y unas pocas burbujas al recibir ropa. Si el teléfono tiene las animaciones
-apagadas, no se mueve nada.
+hay algo lavándose y el **bloque de agua**, fucsia con el agua en un tono más hondo y burbujas finas.
+Está en la entrada, en los dos botones grandes de Inicio, en todas las hojas que suben desde abajo
+(en rojo si lo que se pregunta borra algo) y en los pasos de recibir ropa, donde el agua sube con
+cada paso. Se queda quieta a los pocos segundos y, si el teléfono tiene las animaciones apagadas,
+no se mueve nada.
+
+**Ninguna búsqueda termina en un callejón.** Si algo no aparece, la misma pantalla dice qué hacer y
+trae el botón: registrar al cliente con el nombre que ya se escribió, buscar entre las boletas
+entregadas, vender sin anotar a nadie, o contar en «Mixtos» una prenda que no tiene su cuadro.
 
 Una sola familia, **Manrope**, incluida en la app. Texto base 17, botones de 64 de alto, nada
 tocable por debajo de 50. Todos los textos pasan de 4.5:1 de contraste.
@@ -108,4 +115,7 @@ No hay permisos nuevos.
 |---|---|
 | 2026-12-23 | Versión inicial |
 | 2026-12-24 | Implementada. Lenguaje visual nuevo (sección 5), D10 y cambios 6 y 7 del backend |
+| 2026-12-24 | Bloque de agua en la entrada, Inicio, las hojas y los pasos de recibir ropa; salidas en las búsquedas vacías |
+| 2026-12-24 | «Bajar todo otra vez» deja el teléfono igual que el servidor: también quita lo que allá ya no existe |
+| 2026-12-24 | «Recordarme» en la entrada: contraseña cifrada en el teléfono, de una sola persona; se borra al quitar la marca, si la cambian o si dan de baja el teléfono |
 | 2026-12-24 | Se retira el código de la app en Flutter (D2) |

@@ -1,6 +1,6 @@
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from src.api.v1.router import api_router
 from src.core.config import get_settings
@@ -63,6 +63,12 @@ async def not_found_error_handler(_: Request, exc: NotFoundError) -> JSONRespons
 @app.exception_handler(ConflictError)
 async def conflict_error_handler(_: Request, exc: ConflictError) -> JSONResponse:
     return error_response(status.HTTP_409_CONFLICT, str(exc))
+
+
+@app.get("/app", tags=["App releases"], response_class=RedirectResponse)
+async def install_the_app() -> RedirectResponse:
+    """The link to send by WhatsApp: opened on a phone, it downloads the app."""
+    return RedirectResponse(f"{settings.api_v1_prefix}/app/releases/latest/apk")
 
 
 @app.get("/health", tags=["Health"])

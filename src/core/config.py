@@ -99,6 +99,10 @@ class Settings(BaseSettings):
             return decoded
         return [item.strip() for item in text.split(",") if item.strip()]
 
+    #: The largest APK `POST /app/releases` takes. The app weighs 13 MB; the room
+    #: is for it to grow, not for a debug build published by mistake.
+    app_release_max_mb: int = Field(default=60, gt=0, le=200)
+
     @property
     def media_max_image_bytes(self) -> int:
         return self.media_max_image_mb * 1024 * 1024

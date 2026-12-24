@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_db_session
 from src.core.exceptions import AuthenticationError
+from src.modules.app_releases.repository import AppReleasesRepository
+from src.modules.app_releases.service import AppReleasesService
 from src.modules.catalog.repository import CatalogRepository
 from src.modules.catalog.service import CatalogService
 from src.modules.customers.repository import CustomersRepository
@@ -57,6 +59,13 @@ def get_identity_service(session: DbSession) -> IdentityService:
 
 
 IdentityServiceDependency = Annotated[IdentityService, Depends(get_identity_service)]
+
+
+def get_app_releases_service() -> AppReleasesService:
+    return AppReleasesService(AppReleasesRepository())
+
+
+AppReleasesServiceDependency = Annotated[AppReleasesService, Depends(get_app_releases_service)]
 
 
 def get_catalog_service(session: DbSession) -> CatalogService:

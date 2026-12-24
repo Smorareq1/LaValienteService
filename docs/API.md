@@ -205,7 +205,22 @@ valida por los bytes y no por el nombre del archivo, y el límite lo fija
 reemplazar la foto cambia la URL y ningún teléfono sigue mostrando la cacheada.
 `GET /inventory/products/{id}/image` la devuelve.
 
-## 9. Rutas y permisos
+## 9. Versiones de la app
+
+`POST /app/releases` recibe el APK firmado en `multipart/form-data` junto con
+`package`, `version_code`, `version_name` y `notes`. El `version_code` tiene que
+ser mayor que el publicado: Android no instala una versión anterior encima de una
+nueva. Lo llama `publicar.ps1`, en el repositorio de la app.
+
+`GET /app/releases/latest` dice cuál es la versión vigente, con su tamaño y su
+`sha256`, y `/latest/apk` la descarga. Las dos son **públicas**: el teléfono con
+la sesión vencida es el que más necesita actualizarse. `GET /app` redirige a la
+descarga y es el enlace para instalarla por primera vez.
+
+Los archivos viven en `MEDIA_DIR/app`, sin tabla. `APP_RELEASE_MAX_MB` (60) fija
+el tamaño máximo.
+
+## 10. Rutas y permisos
 
 Esta tabla la escribe `python -m scripts.dump_api_reference` leyendo la
 aplicación montada, y `tests/unit/test_api_reference.py` falla si el archivo
@@ -216,6 +231,15 @@ En la columna de permiso, `—` significa que la ruta es pública y `sesión` qu
 con estar autenticado.
 
 <!-- rutas: generado por scripts/dump_api_reference.py -->
+
+### App releases
+
+| Método | Ruta | Permiso |
+|---|---|---|
+| `GET` | `/api/v1/app/releases/latest` | — |
+| `GET` | `/api/v1/app/releases/latest/apk` | — |
+| `POST` | `/api/v1/app/releases` | `app_releases.publish` |
+| `GET` | `/app` | — |
 
 ### Authentication
 

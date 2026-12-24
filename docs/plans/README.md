@@ -44,6 +44,7 @@ docs/plans/
 | [0006](0006-ui-app-fase1/PLAN.md) | PRD de UI: módulos y pantallas de la app (fase 1) | 🗄️ Archivado, reemplazado por el 0008 | APP Flutter, `design_system` | 2026-12-24 |
 | [0007](0007-escaneo-hoja-caja/PLAN.md) | Escanear la hoja de caja e importar el día; compartir desde WhatsApp | ✔️ Implementado (falta iOS y el set dorado) | `intake_scan`, `orders`, `identity`, APP Flutter | 2026-08-09 |
 | [0008](0008-app-nativa-ux/PLAN.md) | App nativa Android: la reinvención de la interfaz | ✔️ Implementado (falta publicarla) | APP Kotlin (`APP/native`), `orders`, `sync`, `inventory`, `expenses`, `daily_close`, `identity` | 2026-12-24 |
+| [0009](0009-actualizar-app/PLAN.md) | La app se actualiza sola: el botón «Actualizar» | ✔️ Implementado (falta la primera publicación) | `app_releases`, `identity`, APP Kotlin (`APP/native`) | 2026-12-24 |
 
 ### Planes previstos (aún sin documento)
 

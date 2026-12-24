@@ -128,8 +128,8 @@ puede otorgar cualquier permiso. `EMAIL` y `PHONE` son opcionales.
 ### 6. Dominio
 
 **Settings → Networking → Generate Domain** para una URL de Railway, o
-**Custom Domain** para la propia. La app apunta ahí con
-`--dart-define-from-file`, igual que hoy apunta a `10.0.2.2:8000`.
+**Custom Domain** para la propia. Esa dirección va en `prod.json`, en la raíz del
+repositorio de la app: queda dentro del APK al compilarlo.
 
 ## Staging
 
@@ -172,6 +172,17 @@ réplicas, no procesos adentro: cada worker abre su propio pool de SQLAlchemy
 contra Postgres mucho más rápido de lo que uno espera. Para el volumen de una
 lavandería, un worker sobra; si alguna vez hace falta más, sube `numReplicas`
 antes que `WEB_CONCURRENCY` y vigila el límite de conexiones de la base.
+
+### Publicar una versión de la app
+
+Desde el repositorio de la app, `.\publicar.ps1` compila, firma y sube el APK a
+este servidor; los teléfonos muestran «Actualizar» (Plan 0009). El archivo vive en
+el volumen (`MEDIA_DIR/app`), así que sobrevive a los despliegues.
+
+Si la versión nueva usa rutas o campos nuevos, **primero se despliega el backend y
+después se publica la app**. Al revés, los teléfonos se actualizan y encuentran un
+servidor que no los entiende. El enlace para instalarla por primera vez es
+`https://<dominio>/app`.
 
 ### Borrar escaneos vencidos
 
