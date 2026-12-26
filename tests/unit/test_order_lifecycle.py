@@ -18,6 +18,7 @@ from src.modules.daily_close.lock import moment_on_the_books
 from src.modules.identity.models import User
 from src.modules.orders.models import (
     Order,
+    OrderCharge,
     OrderGarment,
     OrderPayment,
     OrderStatus,
@@ -69,6 +70,7 @@ def an_order(
     status: OrderStatus = OrderStatus.READY,
     total: Decimal = Decimal("100.00"),
     paid: Decimal | None = None,
+    services: bool = True,
 ) -> Order:
     order = Order(
         order_date=None,
@@ -86,6 +88,16 @@ def an_order(
         OrderGarment(garment_type_id=SHIRTS, quantity=4),
         OrderGarment(garment_type_id=SHEETS, quantity=2),
     ]
+    if services:
+        order.charges = [
+            OrderCharge(
+                service_type_id=uuid4(),
+                description="Lavado por peso",
+                quantity=Decimal(1),
+                unit_price=total,
+                amount=total,
+            )
+        ]
     if paid is not None:
         order.payments = [
             OrderPayment(
@@ -659,3 +671,35 @@ class TestVoidingAPayment:
 
         with pytest.raises(NotFoundError):
             await service.void_payment(uuid4(), uuid4(), actor=an_actor())
+
+
+class TestClothesWithNoServicesYet:
+    """Taken in first, decided later — but decided before they can leave (Plan 0010)."""
+
+    async def test_they_can_go_into_the_wash(self) -> None:
+        order = an_order(status=OrderStatus.RECEIVED, total=Decimal("0.00"), services=False)
+        service, _ = build_service(order)
+
+        moved = await service.change_status(order.id, OrderStatus.IN_PROGRESS, actor=an_actor())
+
+        assert moved.status is OrderStatus.IN_PROGRESS
+
+    async def test_they_cannot_be_ready(self) -> None:
+        order = an_order(status=OrderStatus.IN_PROGRESS, total=Decimal("0.00"), services=False)
+        service, repository = build_service(order)
+
+        with pytest.raises(ConflictError, match="no services yet"):
+            await service.change_status(order.id, OrderStatus.READY, actor=an_actor())
+
+        assert order.status is OrderStatus.IN_PROGRESS
+        assert repository.commits == 0
+
+    async def test_they_cannot_be_handed_back(self) -> None:
+        """A total of zero would otherwise read as a ticket already paid."""
+        order = an_order(status=OrderStatus.RECEIVED, total=Decimal("0.00"), services=False)
+        service, repository = build_service(order)
+
+        with pytest.raises(ConflictError, match="no services yet"):
+            await service.deliver(order.id, OrderDeliver(), actor=an_actor())
+
+        assert repository.commits == 0

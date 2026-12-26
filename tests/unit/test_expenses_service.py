@@ -18,6 +18,7 @@ from src.core.exceptions import ConflictError, NotFoundError, StaleVersionError
 from src.modules.expenses.models import (
     OVERTIME_CATEGORY,
     SUPPLY_PURCHASE_CATEGORY,
+    SUPPLY_PURCHASE_CODE,
     Expense,
     ExpenseCategory,
     ExpenseStatus,
@@ -63,6 +64,9 @@ class FakeExpensesRepository:
     async def get_category_by_name(self, name: str) -> ExpenseCategory | None:
         wanted = name.strip().lower()
         return next((c for c in self.categories if c.name.strip().lower() == wanted), None)
+
+    async def get_category_by_code(self, code: str) -> ExpenseCategory | None:
+        return next((c for c in self.categories if c.code == code), None)
 
     async def list_expenses(
         self,
@@ -257,7 +261,9 @@ class TestRecording:
 
     async def test_a_lot_that_does_not_exist_cannot_be_paid_for(self) -> None:
         service, repository, _, _ = make_service()
-        purchases = make_category(repository, SUPPLY_PURCHASE_CATEGORY)
+        # Renamed from the app: the code is what finds it.
+        purchases = make_category(repository, "Jabones y cloro")
+        purchases.code = SUPPLY_PURCHASE_CODE
 
         with pytest.raises(NotFoundError, match="lot"):
             await service.create_expense(

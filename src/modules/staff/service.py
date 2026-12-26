@@ -139,11 +139,16 @@ class StaffService:
         """
         current = await self.repository.get_open_rate(data.code)
         if current is not None:
-            if data.valid_from <= current.valid_from:
+            if data.valid_from < current.valid_from:
                 raise ConflictError(
                     "The new rate must start after the one in force "
                     f"({current.valid_from.isoformat()})."
                 )
+            if data.valid_from == current.valid_from:
+                # Typed wrong and corrected the same day, as with prices.
+                current.amount = data.amount
+                await self.repository.commit()
+                return current
             current.valid_to = data.valid_from - timedelta(days=1)
 
         rate = PayrollRate(code=data.code, amount=data.amount, valid_from=data.valid_from)

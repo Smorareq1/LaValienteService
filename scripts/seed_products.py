@@ -1,8 +1,8 @@
 """Seed the three supplies the sheet names (Plan 0005 §8.3).
 
-Idempotent: a product is matched by name and never rewritten, because the unit
-and the description are things the business corrects from the app and a re-run
-must not undo that.
+Idempotent: they are planted when there are no products at all. The business
+renames and corrects them from the app, and looking for "Detergente" by name
+after somebody called it "Detergente en polvo" would plant a second one.
 
 Only the products. **No lots** — a lot is a purchase that happened, with a
 quantity, a cost and a correlative that someone will read off a bottle. Inventing
@@ -33,16 +33,12 @@ PRODUCTS: tuple[tuple[str, str, str, int], ...] = (
 async def seed_products() -> None:
     async with AsyncSessionFactory() as session:
         created = 0
-        for name, unit, description, sort_order in PRODUCTS:
-            existing = await session.scalar(
-                select(Product).where(func.lower(Product.name) == name.lower())
-            )
-            if existing is not None:
-                continue
-            session.add(
+        if not await session.scalar(select(func.count()).select_from(Product)):
+            session.add_all(
                 Product(name=name, unit=unit, description=description, sort_order=sort_order)
+                for name, unit, description, sort_order in PRODUCTS
             )
-            created += 1
+            created = len(PRODUCTS)
 
         await session.commit()
         print(f"Products seeded: {created} of {len(PRODUCTS)} created.")

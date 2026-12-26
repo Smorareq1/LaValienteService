@@ -39,6 +39,13 @@ class ExpensesRepository:
         category: ExpenseCategory | None = await self.session.scalar(statement)
         return category
 
+    async def get_category_by_code(self, code: str) -> ExpenseCategory | None:
+        statement = select(ExpenseCategory).where(
+            ExpenseCategory.code == code, ExpenseCategory.deleted_at.is_(None)
+        )
+        category: ExpenseCategory | None = await self.session.scalar(statement)
+        return category
+
     # -- expenses ----------------------------------------------------------
 
     async def list_expenses(

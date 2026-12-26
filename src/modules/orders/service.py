@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import NoReturn
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -255,7 +256,8 @@ class OrdersService:
     async def _price(
         self, data: OrderCreate | OrderUpdate, order_date: date, total_pieces: int
     ) -> PricedOrder:
-        service_types = await self.catalog.list_service_types()
+        # Retired services included: see `PriceBook.option`.
+        service_types = await self.catalog.list_service_types(include_inactive=True)
         prices = await self.catalog.list_prices_on(order_date)
         book = PriceBook(service_types, prices, order_date)
         # Every promotion, live or not, resolved against the *order's* date and
@@ -391,6 +393,9 @@ class OrdersService:
         if any(discount.is_manual for discount in data.discounts):
             self.identity.ensure_permission(actor, "orders.manual_discount")
 
+        if order.status is OrderStatus.READY and not data.charges:
+            self._refuse_unpriced(OrderStatus.READY)
+
         await self._check_garments(data)
         customer_id = order.customer_id
         if data.customer_id is not None and data.customer_id != order.customer_id:
@@ -472,6 +477,15 @@ class OrdersService:
         fresh = await self.repository.get(order_id, refresh=True)
         return fresh or order, priced.warnings
 
+    @staticmethod
+    def _refuse_unpriced(status: OrderStatus) -> NoReturn:
+        """A ticket with no services is worth zero, and nobody meant "free".
+
+        The clothes can come in without them (Plan 0010 D1), but not leave: the
+        customer is told what was done and what it costs when it is ready.
+        """
+        raise ConflictError(f"An order with no services yet cannot be '{status}'.")
+
     def _ensure_editable(self, order: Order, *, actor: User) -> None:
         """The table of §7.3, which is about *who* may edit *when*.
 
@@ -550,6 +564,8 @@ class OrdersService:
             )
         if new_status not in ALLOWED_TRANSITIONS[order.status]:
             raise ConflictError(f"An order that is '{order.status}' cannot become '{new_status}'.")
+        if new_status is OrderStatus.READY and not order.charges:
+            self._refuse_unpriced(new_status)
 
         order.status = new_status
         await self.repository.commit()
@@ -574,6 +590,8 @@ class OrdersService:
             raise ConflictError(
                 f"An order that is '{order.status}' can no longer be delivered."
             )
+        if not order.charges:
+            self._refuse_unpriced(OrderStatus.DELIVERED)
         # The lock of the day it was handed over, not the ticket's: clothes taken
         # on Monday are still handed back on Wednesday after Monday is closed.
         # What this would change is *that* day's count of deliveries and, if money

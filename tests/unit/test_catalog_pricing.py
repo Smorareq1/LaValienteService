@@ -5,10 +5,15 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 
 from src.core.exceptions import ConflictError, NotFoundError
 from src.modules.catalog.models import PricingMode, ServiceOption, ServicePrice, ServiceType
-from src.modules.catalog.schemas import ServicePriceCreate
+from src.modules.catalog.schemas import (
+    ServiceOptionLine,
+    ServiceOptionsReplace,
+    ServicePriceCreate,
+)
 from src.modules.catalog.service import CatalogService, resolve_price
 
 SERVICE_ID = uuid4()
@@ -154,6 +159,33 @@ class TestRegisterPrice:
                 SERVICE_ID, ServicePriceCreate(price=Decimal("3.00"), valid_from=date(2026, 6, 1))
             )
 
+    async def test_the_same_day_again_corrects_the_price(self) -> None:
+        """Typed Q30 instead of Q3: it cannot wait until tomorrow to be fixed."""
+        today = price("30.00", date(2026, 7, 1))
+        repository = FakeCatalogRepository(per_unit_service(), open_price=today)
+        service = CatalogService(repository)  # type: ignore[arg-type]
+
+        corrected = await service.register_price(
+            SERVICE_ID, ServicePriceCreate(price=Decimal("3.00"), valid_from=date(2026, 7, 1))
+        )
+
+        assert corrected is today
+        assert today.price == Decimal("3.00")
+        assert today.valid_to is None
+        assert repository.added == []
+
+    async def test_the_price_it_already_had_opens_nothing(self) -> None:
+        current = price("2.50", date(2026, 1, 1))
+        repository = FakeCatalogRepository(per_unit_service(), open_price=current)
+        service = CatalogService(repository)  # type: ignore[arg-type]
+
+        await service.register_price(
+            SERVICE_ID, ServicePriceCreate(price=Decimal("2.50"), valid_from=date(2026, 7, 1))
+        )
+
+        assert current.valid_to is None
+        assert repository.added == []
+
     async def test_tiered_service_requires_an_option(self) -> None:
         repository = FakeCatalogRepository(tiered_service())
         service = CatalogService(repository)  # type: ignore[arg-type]
@@ -200,3 +232,164 @@ class TestRegisterPrice:
                     price=Decimal("30.00"), valid_from=date(2026, 1, 1), service_option_id=uuid4()
                 ),
             )
+
+
+class HandWash:
+    """Two levels, as seeded, over a repository that keeps a price per option."""
+
+    def __init__(self) -> None:
+        self.service_type = ServiceType(
+            code="hand_wash", name="Lavado a mano", pricing_mode=PricingMode.TIERED
+        )
+        self.service_type.id = SERVICE_ID
+        self.few = self._option("N2", "Nivel 2", 1, 4, order=0)
+        self.many = self._option("N3", "Nivel 3", 5, 9, order=1)
+        self.service_type.options = [self.few, self.many]
+        self.prices = [
+            price("5.00", date(2026, 1, 1), option_id=self.few.id),
+            price("10.00", date(2026, 1, 1), option_id=self.many.id),
+        ]
+        self.commits = 0
+
+    @staticmethod
+    def _option(code: str, name: str, low: int, high: int, *, order: int) -> ServiceOption:
+        option = ServiceOption(
+            code=code, name=name, min_quantity=low, max_quantity=high, sort_order=order
+        )
+        option.id = uuid4()
+        option.is_active = True
+        option.deleted_at = None
+        return option
+
+    async def get_service_type(self, _service_type_id):
+        return self.service_type
+
+    async def get_open_price(self, _service_type_id, service_option_id):
+        return next(
+            (
+                row
+                for row in self.prices
+                if row.service_option_id == service_option_id and row.valid_to is None
+            ),
+            None,
+        )
+
+    def add(self, instance: ServicePrice) -> None:
+        self.prices.append(instance)
+
+    async def commit(self) -> None:
+        self.commits += 1
+
+
+def line(name: str, low: int | None, high: int | None, amount: str | None, *, id=None):
+    return ServiceOptionLine(
+        id=id,
+        name=name,
+        min_quantity=low,
+        max_quantity=high,
+        price=None if amount is None else Decimal(amount),
+    )
+
+
+class TestReplaceOptions:
+    TODAY = date(2026, 12, 25)
+
+    async def replace(self, catalog: HandWash, *lines: ServiceOptionLine) -> None:
+        await CatalogService(catalog).replace_options(  # type: ignore[arg-type]
+            SERVICE_ID, ServiceOptionsReplace(options=list(lines)), on_date=self.TODAY
+        )
+
+    async def test_the_ranges_move_together(self) -> None:
+        """What was asked for: up to six pieces, and the next one starts at seven."""
+        catalog = HandWash()
+
+        await self.replace(
+            catalog,
+            line("Nivel 2", 1, 6, "5.00", id=catalog.few.id),
+            line("Nivel 3", 7, 9, "10.00", id=catalog.many.id),
+        )
+
+        assert (catalog.few.min_quantity, catalog.few.max_quantity) == (1, 6)
+        assert (catalog.many.min_quantity, catalog.many.max_quantity) == (7, 9)
+        # Same prices: no new window, and nothing for the phones to download.
+        assert len(catalog.prices) == 2
+        assert catalog.commits == 1
+
+    async def test_a_price_left_out_stays_as_it_was(self) -> None:
+        catalog = HandWash()
+
+        await self.replace(catalog, line("Pocas", 1, 4, None, id=catalog.few.id))
+
+        assert catalog.few.name == "Pocas"
+        assert [row.price for row in catalog.prices] == [Decimal("5.00"), Decimal("10.00")]
+
+    async def test_a_new_price_starts_today(self) -> None:
+        catalog = HandWash()
+
+        await self.replace(
+            catalog,
+            line("Nivel 2", 1, 4, "6.00", id=catalog.few.id),
+            line("Nivel 3", 5, 9, "10.00", id=catalog.many.id),
+        )
+
+        assert catalog.prices[0].valid_to == date(2026, 12, 24)
+        assert catalog.prices[-1].price == Decimal("6.00")
+        assert catalog.prices[-1].valid_from == self.TODAY
+
+    async def test_a_new_option_gets_a_code_and_a_price_of_its_own(self) -> None:
+        catalog = HandWash()
+
+        await self.replace(
+            catalog,
+            line("Nivel 2", 1, 4, "5.00", id=catalog.few.id),
+            line("Nivel 3", 5, 9, "10.00", id=catalog.many.id),
+            line("Muchas", 10, None, "20.00"),
+        )
+
+        added = catalog.service_type.options[-1]
+        assert added.code == "O1"
+        assert added.sort_order == 2
+        assert catalog.prices[-1].service_option_id == added.id
+
+    async def test_what_is_left_out_is_retired_not_erased(self) -> None:
+        """Last month's tickets still point at it."""
+        catalog = HandWash()
+
+        await self.replace(catalog, line("Todo", 1, None, "8.00", id=catalog.few.id))
+
+        assert catalog.few.name == "Todo"
+        assert catalog.many.is_active is False
+        assert catalog.many in catalog.service_type.options
+
+    async def test_an_option_of_another_service_is_refused(self) -> None:
+        catalog = HandWash()
+
+        with pytest.raises(NotFoundError):
+            await self.replace(catalog, line("Ajena", 1, 4, "5.00", id=uuid4()))
+
+        assert catalog.commits == 0
+
+    async def test_only_a_tiered_service_has_options(self) -> None:
+        repository = FakeCatalogRepository(per_unit_service())
+        service = CatalogService(repository)  # type: ignore[arg-type]
+
+        with pytest.raises(ConflictError, match="Only tiered"):
+            await service.replace_options(
+                SERVICE_ID,
+                ServiceOptionsReplace(options=[line("Grande", None, None, "30.00")]),
+                on_date=self.TODAY,
+            )
+
+    @pytest.mark.parametrize(
+        "lines",
+        [
+            pytest.param([line("A", 1, 6, "5"), line("B", 5, 9, "10")], id="overlap"),
+            pytest.param([line("A", 1, None, "5"), line("B", 5, 9, "10")], id="open ended first"),
+            pytest.param([line("A", 6, 2, "5")], id="backwards"),
+            pytest.param([line("A", 1, 4, None)], id="new without a price"),
+            pytest.param([line("A", 1, 4, "5"), line("a", 5, 9, "10")], id="same name"),
+        ],
+    )
+    def test_ranges_that_make_no_sense_never_reach_the_catalog(self, lines) -> None:
+        with pytest.raises(ValidationError):
+            ServiceOptionsReplace(options=lines)

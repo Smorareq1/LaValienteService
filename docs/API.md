@@ -147,6 +147,19 @@ Una venta de mostrador reparte FIFO sobre los lotes vendibles. Si no alcanza, la
 venta entera se rechaza —no se sirve a medias— y la respuesta dice qué producto,
 cuánto se pidió y cuánto había.
 
+### 6.3 Boletas sin servicios
+
+Una boleta se puede guardar con `charges` vacío: la ropa entra y después se decide
+qué se le hace. Vale Q0 mientras tanto, y acepta abonos. Lo que no puede es pasar a
+`ready` ni entregarse así: responde `409` hasta que un `PUT` le ponga servicios.
+
+### 6.4 Las opciones de un servicio
+
+`PUT /catalog/service-types/{id}/options` reemplaza la lista entera, en el orden en
+que se muestra. La que trae `id` se edita, la que no lo trae se crea (y necesita
+`price`), la que falta se retira: las boletas que ya la tienen la conservan. Un
+precio puesto dos veces el mismo día se corrige; uno de otro día cierra el anterior.
+
 ## 7. Sincronización
 
 Dos rutas y ninguna magia. Ambas piden solo sesión: los permisos se evalúan por
@@ -279,6 +292,7 @@ con estar autenticado.
 | `GET` | `/api/v1/catalog/service-types/{service_type_id}` | `catalog.read` |
 | `POST` | `/api/v1/catalog/service-types` | `catalog.manage` |
 | `PATCH` | `/api/v1/catalog/service-types/{service_type_id}` | `catalog.manage` |
+| `PUT` | `/api/v1/catalog/service-types/{service_type_id}/options` | `catalog.manage` |
 | `GET` | `/api/v1/catalog/service-types/{service_type_id}/prices` | `catalog.read` |
 | `POST` | `/api/v1/catalog/service-types/{service_type_id}/prices` | `catalog.manage` |
 | `GET` | `/api/v1/catalog/garment-types` | `catalog.read` |

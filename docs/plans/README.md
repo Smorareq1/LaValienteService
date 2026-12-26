@@ -45,6 +45,7 @@ docs/plans/
 | [0007](0007-escaneo-hoja-caja/PLAN.md) | Escanear la hoja de caja e importar el día; compartir desde WhatsApp | ✔️ Implementado (falta iOS y el set dorado) | `intake_scan`, `orders`, `identity`, APP Flutter | 2026-08-09 |
 | [0008](0008-app-nativa-ux/PLAN.md) | App nativa Android: la reinvención de la interfaz | ✔️ Implementado (falta publicarla) | APP Kotlin (`APP/native`), `orders`, `sync`, `inventory`, `expenses`, `daily_close`, `identity` | 2026-12-24 |
 | [0009](0009-actualizar-app/PLAN.md) | La app se actualiza sola: el botón «Actualizar» | ✔️ Implementado (falta la primera publicación) | `app_releases`, `identity`, APP Kotlin (`APP/native`) | 2026-12-24 |
+| [0010](0010-recibir-sin-servicios/PLAN.md) | Recibir primero, poner servicios después; el catálogo en manos del administrador | ✔️ Implementado | `orders`, `catalog`, `expenses`, `staff`, APP Kotlin (`APP/native`) | 2026-12-25 |
 
 ### Planes previstos (aún sin documento)
 

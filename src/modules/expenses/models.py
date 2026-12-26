@@ -27,12 +27,14 @@ from src.core.database import Base
 from src.core.mixins import SyncableMixin
 from src.modules.orders.models import PaymentMethod
 
-#: The category a lot purchase is booked under (§6.3). Named here and not in the
-#: seeder because the code looks it up by name: if the two ever disagreed,
-#: registering a lot with its expense would fail with nothing to point at.
+#: The category a lot purchase is booked under (§6.3): how it is called on the day
+#: it is planted, and the code it is found by. Not by name, because the name is
+#: the administrator's: called "Insumos", buying soap would have stopped working.
 SUPPLY_PURCHASE_CATEGORY = "Compra de insumos"
+SUPPLY_PURCHASE_CODE = "supply_purchase"
 
-#: Where an overtime payment goes (§6.2 step 4). Same reasoning.
+#: Where an overtime payment goes (§6.2 step 4). The app proposes it by name and
+#: falls back to any other, so this one needs no code.
 OVERTIME_CATEGORY = "Horas extra"
 
 
@@ -62,6 +64,8 @@ class ExpenseCategory(SyncableMixin, Base):
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     name: Mapped[str] = mapped_column(String(80), unique=True)
+    #: Only on the ones the system itself books into; see `SUPPLY_PURCHASE_CODE`.
+    code: Mapped[str | None] = mapped_column(String(40), unique=True, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

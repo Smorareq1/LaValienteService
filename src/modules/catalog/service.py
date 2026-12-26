@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from decimal import Decimal
-from uuid import UUID
+from itertools import count
+from uuid import UUID, uuid4
 
 from src.core.exceptions import ConflictError, NotFoundError
 from src.modules.catalog.models import (
@@ -18,6 +19,7 @@ from src.modules.catalog.schemas import (
     GarmentTypeRead,
     GarmentTypeUpdate,
     ServiceOptionRead,
+    ServiceOptionsReplace,
     ServicePriceCreate,
     ServiceTypeCreate,
     ServiceTypeRead,
@@ -46,6 +48,13 @@ def resolve_price(prices: list[ServicePrice], key: PriceKey, on_date: date) -> D
     if not candidates:
         return None
     return max(candidates, key=lambda price: price.valid_from).price
+
+
+def _assign(row: ServiceOption, **values: object) -> None:
+    """Set only what differs: every write is a row each phone downloads again."""
+    for field, value in values.items():
+        if getattr(row, field) != value:
+            setattr(row, field, value)
 
 
 class CatalogService:
@@ -80,7 +89,7 @@ class CatalogService:
                     "current_price": resolve_price(prices, (service_type.id, option.id), on_date)
                 }
             )
-            for option in service_type.options
+            for option in sorted(service_type.options, key=lambda option: option.sort_order)
             if option.deleted_at is None and option.is_active
         ]
         return read
@@ -120,6 +129,55 @@ class CatalogService:
         await self.repository.commit()
         return service_type
 
+    async def replace_options(
+        self, service_type_id: UUID, data: ServiceOptionsReplace, *, on_date: date
+    ) -> ServiceType:
+        """Leave a tiered service offering exactly what `data` lists.
+
+        Names, piece ranges, order and prices in one transaction. An option left
+        out is retired, never deleted: the tickets that carry it still name it.
+        Tickets already taken keep reading the way they did either way, because
+        a line copies its description and its price when it is written (D2).
+        """
+        service_type = await self._require_service_type(service_type_id)
+        if service_type.pricing_mode is not PricingMode.TIERED:
+            raise ConflictError("Only tiered services have options.")
+
+        existing = {
+            option.id: option for option in service_type.options if option.deleted_at is None
+        }
+        # Tombstones too: their codes are still taken in the database.
+        codes = {option.code for option in service_type.options}
+        kept: list[tuple[ServiceOption, Decimal | None]] = []
+        for position, line in enumerate(data.options):
+            wanted = {
+                "name": line.name,
+                "min_quantity": line.min_quantity,
+                "max_quantity": line.max_quantity,
+                "sort_order": position,
+                "is_active": True,
+            }
+            if line.id is None:
+                code = next(code for n in count(1) if (code := f"O{n}") not in codes)
+                codes.add(code)
+                option = ServiceOption(id=uuid4(), code=code, **wanted)
+                service_type.options.append(option)
+            else:
+                found = existing.pop(line.id, None)
+                if found is None:
+                    raise NotFoundError("The service option does not belong to this service.")
+                option = found
+                _assign(option, **wanted)
+            kept.append((option, line.price))
+        for retired in existing.values():
+            _assign(retired, is_active=False)
+
+        for option, price in kept:
+            if price is not None:
+                await self._set_price(service_type_id, option.id, price, valid_from=on_date)
+        await self.repository.commit()
+        return service_type
+
     async def register_price(self, service_type_id: UUID, data: ServicePriceCreate) -> ServicePrice:
         """Open a new price window, closing the one in force (Plan 0001 §5.2).
 
@@ -142,23 +200,44 @@ class CatalogService:
             if option is None or option.service_type_id != service_type_id:
                 raise NotFoundError("The service option does not belong to this service.")
 
-        current = await self.repository.get_open_price(service_type_id, data.service_option_id)
+        price = await self._set_price(
+            service_type_id, data.service_option_id, data.price, valid_from=data.valid_from
+        )
+        await self.repository.commit()
+        return price
+
+    async def _set_price(
+        self,
+        service_type_id: UUID,
+        service_option_id: UUID | None,
+        amount: Decimal,
+        *,
+        valid_from: date,
+    ) -> ServicePrice:
+        current = await self.repository.get_open_price(service_type_id, service_option_id)
         if current is not None:
-            if data.valid_from <= current.valid_from:
+            if valid_from < current.valid_from:
                 raise ConflictError(
                     "The new price must start after the one in force "
                     f"({current.valid_from.isoformat()})."
                 )
-            current.valid_to = data.valid_from - timedelta(days=1)
+            if current.price == amount:
+                return current
+            if valid_from == current.valid_from:
+                # A price typed wrong and corrected the same day. A second window
+                # would have to start tomorrow, and until then every ticket would
+                # charge the typo. The ones already taken keep what they copied.
+                current.price = amount
+                return current
+            current.valid_to = valid_from - timedelta(days=1)
 
         price = ServicePrice(
             service_type_id=service_type_id,
-            service_option_id=data.service_option_id,
-            price=data.price,
-            valid_from=data.valid_from,
+            service_option_id=service_option_id,
+            price=amount,
+            valid_from=valid_from,
         )
         self.repository.add(price)
-        await self.repository.commit()
         return price
 
     async def list_price_history(self, service_type_id: UUID) -> list[ServicePrice]:

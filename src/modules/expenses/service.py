@@ -13,6 +13,7 @@ from src.modules.daily_close.lock import ClosedDays, ensure_open
 from src.modules.daily_close.totals import Split
 from src.modules.expenses.models import (
     SUPPLY_PURCHASE_CATEGORY,
+    SUPPLY_PURCHASE_CODE,
     Expense,
     ExpenseCategory,
     ExpenseStatus,
@@ -397,7 +398,7 @@ class ExpensesService:
         purchase saved without its stock, or stock without the money that paid
         for it, is worse than a request that failed.
         """
-        category = await self.repository.get_category_by_name(SUPPLY_PURCHASE_CATEGORY)
+        category = await self.repository.get_category_by_code(SUPPLY_PURCHASE_CODE)
         if category is None:
             raise ConflictError(
                 f"There is no '{SUPPLY_PURCHASE_CATEGORY}' category to book the purchase under."
