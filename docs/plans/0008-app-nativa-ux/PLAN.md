@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Estado** | ✔️ Implementado (falta publicarla) |
+| **Estado** | ✔️ Implementado |
 | **Fecha** | 2026-12-23 |
 | **Módulos afectados** | APP (`APP/native`, nueva), backend `orders`, `sync`, `inventory`, `expenses`, `daily_close`, `identity` |
 | **Depende de** | Planes 0001, 0004, 0005. **Reemplaza** la interfaz del [Plan 0006](../0006-ui-app-fase1/PLAN.md) y retira de la app los planes 0003 y 0007 (escaneo con IA) |
