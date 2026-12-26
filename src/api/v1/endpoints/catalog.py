@@ -5,10 +5,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, status
 
 from src.api.dependencies import CatalogServiceDependency, require_permission
+from src.core.business_time import business_date
 from src.modules.catalog.schemas import (
     GarmentTypeCreate,
     GarmentTypeRead,
     GarmentTypeUpdate,
+    ServiceOptionsReplace,
     ServicePriceCreate,
     ServicePriceRead,
     ServiceTypeCreate,
@@ -34,7 +36,7 @@ async def list_service_types(
     include_inactive: bool = False,
 ) -> list[ServiceTypeRead]:
     return await service.list_service_types(
-        on_date=on_date or date.today(), include_inactive=include_inactive
+        on_date=on_date or business_date(), include_inactive=include_inactive
     )
 
 
@@ -48,7 +50,7 @@ async def get_service_type(
     service: CatalogServiceDependency,
     on_date: OnDate = None,
 ) -> ServiceTypeRead:
-    return await service.get_service_type(service_type_id, on_date=on_date or date.today())
+    return await service.get_service_type(service_type_id, on_date=on_date or business_date())
 
 
 @router.post(
@@ -61,7 +63,7 @@ async def create_service_type(
     data: ServiceTypeCreate, service: CatalogServiceDependency
 ) -> ServiceTypeRead:
     created = await service.create_service_type(data)
-    return await service.get_service_type(created.id, on_date=date.today())
+    return await service.get_service_type(created.id, on_date=business_date())
 
 
 @router.patch(
@@ -75,7 +77,23 @@ async def update_service_type(
     service: CatalogServiceDependency,
 ) -> ServiceTypeRead:
     await service.update_service_type(service_type_id, data)
-    return await service.get_service_type(service_type_id, on_date=date.today())
+    return await service.get_service_type(service_type_id, on_date=business_date())
+
+
+@router.put(
+    "/service-types/{service_type_id}/options",
+    response_model=ServiceTypeRead,
+    dependencies=[Depends(require_permission("catalog.manage"))],
+)
+async def replace_options(
+    service_type_id: UUID,
+    data: ServiceOptionsReplace,
+    service: CatalogServiceDependency,
+) -> ServiceTypeRead:
+    """Leave the service offering exactly these options, at these prices, from today."""
+    today = business_date()
+    await service.replace_options(service_type_id, data, on_date=today)
+    return await service.get_service_type(service_type_id, on_date=today)
 
 
 @router.get(
@@ -101,7 +119,7 @@ async def register_price(
     data: ServicePriceCreate,
     service: CatalogServiceDependency,
 ) -> ServicePriceRead:
-    """Open a new price window; the one in force is closed the day before."""
+    """A new price from that date on; the same date again corrects it."""
     price = await service.register_price(service_type_id, data)
     return ServicePriceRead.model_validate(price)
 

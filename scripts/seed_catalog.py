@@ -1,19 +1,14 @@
 """Seed the catalog with what the paper ticket actually charges (Plan 0001 §10).
 
-Idempotent: services, options and garment types are matched by their natural key
-and prices are only opened when none is in force, so re-running after a manual
-price change does not resurrect the old price.
+A starting point, not a source of truth: it fills in what a new database does not
+have and never touches what is already there. Names, piece ranges, prices and
+garments are the administrator's from the first day (Plan 0010 D4), so running
+this again — every deployment guide says "seed" somewhere — must not put the old
+ones back.
 
-What it *does* reconcile is how each row **reads**: the name, the unit label and
-the piece range of an option. Those are wording, not money — when the counter
-asks for a different word ("Lavado", not "Lavado por tina") the change has to
-reach a database that already has the row, and the alternative is renaming by
-hand in production. Prices stay untouched, which is the line that matters.
-
-The catch, and it is deliberate: this file is the source of truth for the
-wording, so a rename made through the catalog screen (`PATCH
-/catalog/service-types/{id}`) is reverted the next time this runs. Rename here
-too, or do not run it again.
+Services are matched by their code, which nobody can change. Garments only have
+their name, which anybody can: they are planted when there are none, because
+"there is no «Medias»" also describes the day someone renamed it "Calcetas".
 
     python -m scripts.seed_catalog
 """
@@ -23,8 +18,7 @@ from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import func, select
 
 from src.core.database import AsyncSessionFactory
 from src.modules.catalog.models import (
@@ -132,124 +126,51 @@ GARMENT_TYPES: tuple[str, ...] = (
 async def seed_catalog() -> None:
     async with AsyncSessionFactory() as session:
         created_services = 0
-        renamed = 0
-        opened_prices = 0
-
         for order, (code, name, mode, unit, price, options) in enumerate(SERVICES):
-            service = await session.scalar(select(ServiceType).where(ServiceType.code == code))
-            if service is None:
-                service = ServiceType(
-                    code=code,
-                    name=name,
-                    pricing_mode=mode,
-                    unit_label=unit,
-                    sort_order=order,
-                )
-                session.add(service)
-                await session.flush()
-                created_services += 1
-            else:
-                renamed += _reword(service, name=name, unit_label=unit)
-
-            option_ids: dict[str, ServiceOption] = {}
-            for option_order, (
-                option_code,
-                option_name,
-                _option_price,
-                min_quantity,
-                max_quantity,
-            ) in enumerate(options):
-                option = await session.scalar(
-                    select(ServiceOption).where(
-                        ServiceOption.service_type_id == service.id,
-                        ServiceOption.code == option_code,
-                    )
-                )
-                if option is None:
-                    option = ServiceOption(
-                        service_type_id=service.id,
-                        code=option_code,
-                        name=option_name,
-                        min_quantity=min_quantity,
-                        max_quantity=max_quantity,
-                        sort_order=option_order,
-                    )
-                    session.add(option)
-                    await session.flush()
-                else:
-                    renamed += _reword(
-                        option,
-                        name=option_name,
-                        min_quantity=min_quantity,
-                        max_quantity=max_quantity,
-                    )
-                option_ids[option_code] = option
-
+            if await session.scalar(select(ServiceType.id).where(ServiceType.code == code)):
+                continue
+            service = ServiceType(
+                code=code, name=name, pricing_mode=mode, unit_label=unit, sort_order=order
+            )
+            session.add(service)
+            await session.flush()
+            created_services += 1
             if price is not None:
-                opened_prices += await _ensure_price(session, service.id, None, price)
-            for option_code, _n, option_price, _mn, _mx in options:
-                opened_prices += await _ensure_price(
-                    session, service.id, option_ids[option_code].id, option_price
+                session.add(_price(service.id, None, price))
+            for option_order, (option_code, option_name, amount, low, high) in enumerate(options):
+                option = ServiceOption(
+                    service_type_id=service.id,
+                    code=option_code,
+                    name=option_name,
+                    min_quantity=low,
+                    max_quantity=high,
+                    sort_order=option_order,
                 )
+                session.add(option)
+                await session.flush()
+                session.add(_price(service.id, option.id, amount))
 
         created_garments = 0
-        for order, name in enumerate(GARMENT_TYPES):
-            garment = await session.scalar(select(GarmentType).where(GarmentType.name == name))
-            if garment is None:
-                session.add(GarmentType(name=name, sort_order=order))
-                created_garments += 1
+        if not await session.scalar(select(func.count()).select_from(GarmentType)):
+            session.add_all(
+                GarmentType(name=name, sort_order=order) for order, name in enumerate(GARMENT_TYPES)
+            )
+            created_garments = len(GARMENT_TYPES)
 
         await session.commit()
         print(
-            f"Catalog seeded: {created_services} services, {opened_prices} prices, "
-            f"{created_garments} garment types, {renamed} rows reworded "
-            "(prices left untouched)."
+            f"Catalog seeded: {created_services} services and {created_garments} garment types "
+            "created, everything else left as it was."
         )
 
 
-def _reword(row: ServiceType | ServiceOption, **wording: object) -> int:
-    """Bring an existing row's wording in line with the seed. Returns 1 if it moved.
-
-    Only assigns what actually differs: a no-op assignment would still count as
-    a change for the session hook, take a feed position and bump the version, so
-    every device would re-download the whole catalog on each run of this script.
-    """
-    changed = False
-    for field, value in wording.items():
-        if getattr(row, field) != value:
-            setattr(row, field, value)
-            changed = True
-    return 1 if changed else 0
-
-
-async def _ensure_price(
-    session: AsyncSession,
-    service_type_id: UUID,
-    service_option_id: UUID | None,
-    amount: str,
-) -> int:
-    """Open a price only when nothing is in force — never overwrite a real one."""
-    existing = await session.scalar(
-        select(ServicePrice).where(
-            ServicePrice.service_type_id == service_type_id,
-            ServicePrice.service_option_id.is_(service_option_id)
-            if service_option_id is None
-            else ServicePrice.service_option_id == service_option_id,
-            ServicePrice.valid_to.is_(None),
-        )
+def _price(service_type_id: UUID, service_option_id: UUID | None, amount: str) -> ServicePrice:
+    return ServicePrice(
+        service_type_id=service_type_id,
+        service_option_id=service_option_id,
+        price=Decimal(amount),
+        valid_from=PRICES_VALID_FROM,
     )
-    if existing is not None:
-        return 0
-
-    session.add(
-        ServicePrice(
-            service_type_id=service_type_id,
-            service_option_id=service_option_id,
-            price=Decimal(amount),
-            valid_from=PRICES_VALID_FROM,
-        )
-    )
-    return 1
 
 
 if __name__ == "__main__":

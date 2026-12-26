@@ -1,6 +1,8 @@
 """Idempotency and conflict detection — the two promises of Plan 0004 §7.1."""
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -8,6 +10,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from src.core.exceptions import ConflictError, StaleVersionError
 from src.modules.customers.models import Customer
@@ -167,11 +170,14 @@ class TestRegistry:
         """
         order_ops = {op_type for entity, op_type in OPERATION_PERMISSIONS if entity == "order"}
 
-        assert order_ops == {"create", "update", "status", "deliver", "cancel"}
+        assert order_ops == {"create", "update", "status", "deliver", "cancel", "reopen"}
         assert OPERATION_PERMISSIONS[("order", "update")] == "orders.update"
         assert OPERATION_PERMISSIONS[("order", "deliver")] == "orders.deliver"
         assert OPERATION_PERMISSIONS[("order", "cancel")] == "orders.cancel"
         assert OPERATION_PERMISSIONS[("order_payment", "create")] == "orders.collect_payment"
+        # Whoever may do a thing may take it back.
+        assert OPERATION_PERMISSIONS[("order", "reopen")] == "orders.deliver"
+        assert OPERATION_PERMISSIONS[("order_payment", "void")] == "orders.collect_payment"
 
     def test_a_ticket_travels_as_five_rows(self) -> None:
         """Each table has its own `sync_seq`, so a payment reaches the devices
@@ -249,8 +255,11 @@ class FakeOrdersService:
         self.order.id = uuid4()
         self.order.version = 1
 
-    async def create(self, data: object, *, actor: object) -> tuple[Order, list[str]]:
+    async def create(
+        self, data: object, *, actor: object, occurred_at: object = None
+    ) -> tuple[Order, list[str]]:
         del actor
+        self.occurred_at = occurred_at
         self.calls.append(("create", data))
         return self.order, ["hand_wash_out_of_range"]
 
@@ -259,18 +268,49 @@ class FakeOrdersService:
         self.calls.append(("status", (order_id, status)))
         return self.order
 
-    async def deliver(self, order_id: UUID, data: object, *, actor: object) -> Order:
+    async def deliver(
+        self, order_id: UUID, data: object, *, actor: object, occurred_at: object = None
+    ) -> Order:
         del actor
+        self.occurred_at = occurred_at
         self.calls.append(("deliver", (order_id, data)))
         return self.order
 
-    async def cancel(self, order_id: UUID, data: object, *, actor: object) -> Order:
+    async def reopen(self, order_id: UUID, *, actor: object) -> Order:
         del actor
+        self.calls.append(("reopen", order_id))
+        return self.order
+
+    async def void_payment(
+        self, order_id: UUID, payment_id: UUID, *, actor: object
+    ) -> OrderPayment:
+        del actor
+        self.calls.append(("void", (order_id, payment_id)))
+        payment = OrderPayment(
+            amount=Decimal("10.00"), method=PaymentMethod.CASH, received_by_id=uuid4()
+        )
+        payment.id = payment_id
+        payment.version = 2
+        return payment
+
+    async def cancel(
+        self, order_id: UUID, data: object, *, actor: object, occurred_at: object = None
+    ) -> Order:
+        del actor
+        self.occurred_at = occurred_at
         self.calls.append(("cancel", (order_id, data)))
         return self.order
 
-    async def add_payment(self, order_id: UUID, data: OrderPaymentPush, *, actor: object) -> Order:
+    async def add_payment(
+        self,
+        order_id: UUID,
+        data: OrderPaymentPush,
+        *,
+        actor: object,
+        occurred_at: object = None,
+    ) -> Order:
         del actor
+        self.occurred_at = occurred_at
         self.calls.append(("payment", (order_id, data)))
         payment = OrderPayment(
             amount=data.amount,
@@ -353,6 +393,41 @@ class TestOrderApplicator:
         assert target == order_id
         assert isinstance(delivery, OrderDeliver)
         assert delivery.garments[0].quantity_delivered == 3
+
+    async def test_an_operation_happened_when_it_was_captured(self) -> None:
+        """Not when the phone found signal: the money belongs to that drawer."""
+        service, orders = self._service()
+        captured = datetime(2026, 7, 20, 23, 30, tzinfo=UTC)
+        delivery = self._incoming("order", "deliver", {}, uuid4())
+        delivery.client_ts = captured
+
+        await service._apply_order(None, delivery)  # type: ignore[arg-type]
+
+        assert orders.occurred_at == captured
+
+    async def test_a_delivery_can_be_taken_back(self) -> None:
+        service, orders = self._service()
+        order_id = uuid4()
+
+        await service._apply_order(
+            None,  # type: ignore[arg-type]
+            self._incoming("order", "reopen", {}, order_id),
+        )
+
+        assert orders.calls == [("reopen", order_id)]
+
+    async def test_a_payment_is_voided_by_its_own_id(self) -> None:
+        service, orders = self._service()
+        order_id, payment_id = uuid4(), uuid4()
+
+        version, data, _ = await service._apply_order(
+            None,  # type: ignore[arg-type]
+            self._incoming("order_payment", "void", {"order_id": str(order_id)}, payment_id),
+        )
+
+        assert orders.calls == [("void", (order_id, payment_id))]
+        assert version == 2
+        assert data["id"] == str(payment_id)
 
     async def test_a_cancellation_carries_the_reason(self) -> None:
         service, orders = self._service()
@@ -566,16 +641,22 @@ class FakeInventoryService:
         self.sale.id = uuid4()
         self.sale.version = 1
 
-    async def create_sale(self, data: Any, *, actor: Any) -> SupplySale:
+    async def create_sale(
+        self, data: Any, *, actor: Any, occurred_at: datetime | None = None
+    ) -> SupplySale:
         if self.fails_with is not None:
             raise self.fails_with
+        self.occurred_at = occurred_at
         self.calls.append(("create", (data, actor)))
         self.sale.id = data.id
         return self.sale
 
-    async def cancel_sale(self, sale_id: UUID, data: Any, *, actor: Any) -> SupplySale:
+    async def cancel_sale(
+        self, sale_id: UUID, data: Any, *, actor: Any, occurred_at: datetime | None = None
+    ) -> SupplySale:
         if self.fails_with is not None:
             raise self.fails_with
+        self.occurred_at = occurred_at
         self.calls.append(("cancel", (sale_id, data, actor)))
         self.sale.id = sale_id
         return self.sale
@@ -721,6 +802,15 @@ class TestDailyRegisterApplicators:
 class FakeSyncRepository:
     def __init__(self) -> None:
         self.written: list[SyncOperation] = []
+        self.undone = 0
+
+    @asynccontextmanager
+    async def all_or_nothing(self) -> AsyncIterator[None]:
+        try:
+            yield
+        except Exception:
+            self.undone += 1
+            raise
 
     async def get_operation(self, op_id: UUID) -> SyncOperation | None:
         del op_id
@@ -747,9 +837,9 @@ class TestTheOutcomeOfARefusal:
     """
 
     @staticmethod
-    async def _outcome(failure: Exception) -> Any:
+    async def _outcome(failure: Exception, repository: FakeSyncRepository | None = None) -> Any:
         service = build_service(
-            repository=FakeSyncRepository(),
+            repository=repository or FakeSyncRepository(),
             identity=FakeIdentityService(),
             staff=FakeStaffService(fails_with=failure),
             inventory=FakeInventoryService(fails_with=failure),
@@ -766,6 +856,27 @@ class TestTheOutcomeOfARefusal:
             device,
             incoming(entity, op_type, payload, uuid4(), base_version=1),
         )
+
+    async def test_a_refusal_undoes_what_it_had_started(self) -> None:
+        """A delivery refused halfway used to leave its payment in the books.
+
+        The refusal is committed as a receipt, and that commit carried whatever
+        the service had already changed. Undoing comes first, the receipt after.
+        """
+        repository = FakeSyncRepository()
+
+        await self._outcome(ConflictError("no"), repository)
+
+        assert repository.undone == 1
+        assert len(repository.written) == 1
+
+    async def test_the_schema_saying_no_does_not_sink_the_batch(self) -> None:
+        """A 500 here would make the device resend the same batch forever."""
+        result = await self._outcome(IntegrityError("INSERT", {}, Exception("fk")))
+
+        assert result.status is OperationStatus.REJECTED
+        # Nothing of the driver's text reaches the counter.
+        assert "INSERT" not in (result.reason or "")
 
     async def test_a_stale_version_is_the_only_conflict(self) -> None:
         result = await self._outcome(StaleVersionError("That working day changed."))

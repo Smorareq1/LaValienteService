@@ -265,9 +265,27 @@ class TestCharges:
         with pytest.raises(ConflictError, match="T60"):
             price_order([ChargeRequest("wash_tub", option_code="T60")], [], book())
 
-    def test_an_order_needs_at_least_one_charge(self) -> None:
-        with pytest.raises(ConflictError, match="at least one"):
-            price_order([], [], book())
+    def test_clothes_with_no_services_yet_are_worth_nothing(self) -> None:
+        """Taking them in comes first; what is done to them is decided later."""
+        priced = price_order([], [], book(), weight_lbs=Decimal("8.00"), total_pieces=5)
+
+        assert priced.charges == []
+        assert priced.total == Decimal("0.00")
+
+    def test_a_retired_option_still_prices_the_ticket_that_has_it(self) -> None:
+        """Taken without signal before the administrator retired it."""
+        services, prices = catalog()
+        tub = next(service for service in services if service.code == "wash_tub")
+        tub.is_active = False
+        tub.options[0].is_active = False
+
+        priced = price_order(
+            [ChargeRequest("wash_tub", option_code="G")],
+            [],
+            PriceBook(services, prices, ORDER_DATE),
+        )
+
+        assert priced.total == Decimal("30.00")
 
     def test_a_service_with_no_price_that_day_does_not_cost_zero(self) -> None:
         """The worst possible failure: a ticket that quietly bills nothing."""

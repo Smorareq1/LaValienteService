@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Estado** | 🚧 En progreso |
+| **Estado** | 🗄️ Archivado (2026-12-24) — la app en Flutter se retiró; lo reemplaza el [Plan 0008](../0008-app-nativa-ux/PLAN.md) |
 | **Fecha** | 2026-07-22 |
 | **Módulos afectados** | APP Flutter (pantalla de captura); consume la API del Plan 0001 |
 | **Depende de** | [Plan 0001 — Pedidos diarios](../0001-pedidos-diarios/PLAN.md) |

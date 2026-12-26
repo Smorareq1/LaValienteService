@@ -504,6 +504,20 @@ class TestRates:
 
         assert created.amount == Decimal("20.00")
 
+    async def test_the_same_day_again_corrects_the_rate(self) -> None:
+        today = rate("200.00", date(2026, 8, 1))
+        repository = FakeStaffRepository(rates=[today])
+
+        corrected = await service_with(repository).register_rate(
+            PayrollRateCreate(
+                code=OVERTIME_RATE_CODE, amount=Decimal("20.00"), valid_from=date(2026, 8, 1)
+            )
+        )
+
+        assert corrected is today
+        assert today.amount == Decimal("20.00")
+        assert today.valid_to is None
+
     async def test_a_rate_cannot_start_before_the_one_in_force(self) -> None:
         """Backdating would leave two windows covering the same worked day."""
         repository = FakeStaffRepository(rates=[rate("20.00", date(2026, 7, 1))])

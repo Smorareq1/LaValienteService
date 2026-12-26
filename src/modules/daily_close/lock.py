@@ -18,10 +18,15 @@ refused is anything that would change what a closed day already recorded.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
 
+from src.core.business_time import business_date
 from src.core.exceptions import ConflictError
+
+#: How far back a device may say something happened. Past this its clock is wrong,
+#: and money must not land on a day nobody will ever look at again.
+MAX_BACKDATE = timedelta(days=30)
 
 
 class ClosedDays(Protocol):
@@ -42,3 +47,27 @@ async def ensure_open(days: ClosedDays | None, day: date) -> None:
         raise ConflictError(
             f"Day {day} is already closed; ask an administrator to reopen it."
         )
+
+
+async def moment_on_the_books(days: ClosedDays | None, occurred_at: datetime | None) -> datetime:
+    """When something happened at the counter, as far as the books go.
+
+    Over HTTP that is now. An operation replayed from a device happened when
+    somebody tapped the button, which may be hours before there was signal: Q50
+    taken on Monday night belong to Monday's drawer, not to the Tuesday morning
+    the phone found the network.
+
+    The device's word is taken only while it can be: a moment in the future, one
+    too old, or one that falls on a day already closed is written down as now.
+    The money did come in, and refusing it over its timestamp would leave it out
+    of every day instead of on the wrong one.
+    """
+    now = datetime.now(UTC)
+    if occurred_at is None:
+        return now
+    moment = occurred_at if occurred_at.tzinfo is not None else occurred_at.replace(tzinfo=UTC)
+    if moment > now or now - moment > MAX_BACKDATE:
+        return now
+    if days is not None and await days.is_closed(business_date(moment)):
+        return now
+    return moment

@@ -113,15 +113,22 @@ class PriceBook:
     def service(self, code: str) -> ServiceType:
         service = self._services.get(code)
         if service is None:
-            raise ConflictError(f"There is no active service with code '{code}'.")
+            raise ConflictError(f"There is no service with code '{code}'.")
         return service
 
     @staticmethod
     def option(service: ServiceType, code: str) -> ServiceOption:
+        """One the service has, offered today or not.
+
+        Retiring something takes it off the counter's screen; it does not undo
+        the tickets that already carry it. One taken without signal an hour
+        before, or corrected the day after, still has to be priced — and what
+        decides whether it can is the price in force on its date.
+        """
         for option in service.options:
-            if option.code == code and option.deleted_at is None and option.is_active:
+            if option.code == code and option.deleted_at is None:
                 return option
-        raise ConflictError(f"Service '{service.code}' has no active option '{code}'.")
+        raise ConflictError(f"Service '{service.code}' has no option '{code}'.")
 
     def price(self, service: ServiceType, option: ServiceOption | None) -> Decimal:
         resolved = resolve_price(
@@ -226,10 +233,11 @@ def price_order(
 
     Raises :class:`ConflictError` on anything that would make the total wrong;
     returns warnings for what only a person can judge.
-    """
-    if not charges:
-        raise ConflictError("An order needs at least one charge.")
 
+    No charges is a valid answer and it is worth zero: the clothes came in and
+    nobody has said yet what is done to them. Refusing it belongs to whoever
+    calls that ticket finished (`OrdersService`), not to the arithmetic.
+    """
     priced = [price_charge(request, book) for request in charges]
     _check_weight(charges, weight_lbs)
     warnings = _hand_wash_warnings(charges, book, total_pieces)

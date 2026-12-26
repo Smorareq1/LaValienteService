@@ -240,6 +240,28 @@ class TestEditRules:
             await service.update(uuid4(), an_edit(), actor=FakeUser())  # type: ignore[arg-type]
         assert repository.commits == 0
 
+    async def test_a_ready_ticket_cannot_be_left_without_services(self) -> None:
+        order = an_order(status=OrderStatus.READY)
+        service, repository = build_service(order, permissions={"orders.update_ready"})
+
+        with pytest.raises(ConflictError, match="no services yet"):
+            await service.update(order.id, an_edit(charges=[]), actor=FakeUser())  # type: ignore[arg-type]
+
+        assert repository.commits == 0
+
+    async def test_one_still_waiting_can(self) -> None:
+        order = an_order(status=OrderStatus.RECEIVED)
+        service, _ = build_service(order)
+
+        updated, _warnings = await service.update(
+            order.id,
+            an_edit(charges=[]),
+            actor=FakeUser(),  # type: ignore[arg-type]
+        )
+
+        assert updated.charges == []
+        assert updated.total == Decimal("0.00")
+
     async def test_an_admin_may_edit_a_ready_ticket(self) -> None:
         service, _ = build_service(
             an_order(status=OrderStatus.READY), permissions={"orders.update_ready"}

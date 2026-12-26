@@ -90,7 +90,9 @@ class OrderCreate(BaseModel):
     weight_lbs: Decimal | None = Field(default=None, gt=0, le=Decimal("9999.99"))
     observations: str | None = Field(default=None, max_length=2000)
     garments: list[OrderGarmentCreate] = Field(default_factory=list)
-    charges: list[OrderChargeCreate] = Field(min_length=1)
+    #: Empty means "only take the clothes in": what gets done to them is decided
+    #: later, on the ticket, and has to be there before it can be ready (Plan 0010).
+    charges: list[OrderChargeCreate] = Field(default_factory=list)
     discounts: list[OrderDiscountCreate] = Field(default_factory=list)
     #: Money taken at the counter, before the work is done (§6.1).
     advance_payment: OrderPaymentCreate | None = None
@@ -136,7 +138,7 @@ class OrderUpdate(BaseModel):
     weight_lbs: Decimal | None = Field(default=None, gt=0, le=Decimal("9999.99"))
     observations: str | None = Field(default=None, max_length=2000)
     garments: list[OrderGarmentCreate] = Field(default_factory=list)
-    charges: list[OrderChargeCreate] = Field(min_length=1)
+    charges: list[OrderChargeCreate] = Field(default_factory=list)
     discounts: list[OrderDiscountCreate] = Field(default_factory=list)
     #: The version the edit was built on (Plan 0004 D6). Over HTTP it is optional
     #: — a screen that just read the ticket is editing what it saw — but a device
@@ -170,6 +172,16 @@ class OrderDeliver(BaseModel):
 
     garments: list[OrderDeliverGarment] = Field(default_factory=list)
     payment: OrderPaymentCreate | None = None
+
+
+class OrderPaymentVoid(BaseModel):
+    """Take back a payment that was recorded by mistake.
+
+    Names the ticket for the same reason `OrderPaymentPush` does: a sync
+    operation has no path to carry it in.
+    """
+
+    order_id: UUID
 
 
 class OrderCancel(BaseModel):

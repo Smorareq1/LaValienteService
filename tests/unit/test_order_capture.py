@@ -222,6 +222,20 @@ class TestCapture:
         assert warnings == []
         assert repository.commits == 1
 
+    async def test_the_clothes_can_come_in_before_anyone_says_what_to_do(self) -> None:
+        """With money left on the counter, too: it is theirs until there is a total."""
+        service, repository = build_service()
+
+        order, _warnings = await service.create(
+            a_ticket(charges=[], advance_payment=OrderPaymentCreate(amount=Decimal("50.00"))),
+            actor=FakeUser(),  # type: ignore[arg-type]
+        )
+
+        assert order.charges == []
+        assert order.total == Decimal("0.00")
+        assert order.balance == Decimal("-50.00")
+        assert repository.commits == 1
+
     async def test_total_pieces_is_computed_not_taken(self) -> None:
         """§6.3: the paper demanded the counts agree; the system guarantees it."""
         service, _ = build_service()

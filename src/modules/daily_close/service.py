@@ -102,9 +102,9 @@ class DailyCloseService:
         if summary.balance > ZERO:
             warnings.append(f"uncollected:{summary.balance}")
 
-        # `expenses_total` counts what the day owes and the arqueo only what left,
-        # so the gap between them is exactly what is still pending (§5.3).
-        pending = totals.expenses_total - (totals.cash_expenses + totals.transfer_expenses)
+        # Asked for and not subtracted: the arqueo also has other days' expenses
+        # paid today, so the gap between both figures is no longer what is owed.
+        pending = await self.expenses.pending_total(day)
         if pending > ZERO:
             warnings.append(f"pending_expenses:{pending}")
 

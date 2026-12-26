@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import NoReturn
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -11,7 +12,7 @@ from src.core.exceptions import ConflictError, NotFoundError, StaleVersionError
 from src.core.mixins import SyncableMixin
 from src.modules.catalog.repository import CatalogRepository
 from src.modules.customers.service import CustomersService
-from src.modules.daily_close.lock import ClosedDays, ensure_open
+from src.modules.daily_close.lock import ClosedDays, ensure_open, moment_on_the_books
 from src.modules.daily_close.totals import Split
 from src.modules.identity.models import User
 from src.modules.identity.service import IdentityService
@@ -60,7 +61,7 @@ BOOKLET_CONSTRAINT = "uq_orders_booklet_serial"
 
 
 def _new_payment(
-    data: OrderPaymentCreate, *, received_by_id: UUID, is_advance: bool
+    data: OrderPaymentCreate, *, received_by_id: UUID, is_advance: bool, paid_at: datetime
 ) -> OrderPayment:
     """Build a payment row. `is_advance` is decided by the caller, not the body:
     it is a fact about *when* the money arrived, and the moment is the endpoint."""
@@ -70,7 +71,7 @@ def _new_payment(
         is_advance=is_advance,
         reference=data.reference,
         received_by_id=received_by_id,
-        paid_at=datetime.now(UTC),
+        paid_at=paid_at,
     )
     if data.id is not None:
         payment.id = data.id
@@ -151,7 +152,9 @@ class OrdersService:
             page_size=page_size,
         )
 
-    async def create(self, data: OrderCreate, *, actor: User) -> tuple[Order, list[str]]:
+    async def create(
+        self, data: OrderCreate, *, actor: User, occurred_at: datetime | None = None
+    ) -> tuple[Order, list[str]]:
         """Register a ticket and everything on it, in one transaction.
 
         Returns the order and the engine's warnings — things the counter should
@@ -174,6 +177,7 @@ class OrdersService:
         customer_id = await self._resolve_customer(data)
         total_pieces = sum(garment.quantity for garment in data.garments)
         priced = await self._price(data, order_date, total_pieces)
+        moment = await moment_on_the_books(self.closed_days, occurred_at)
 
         # An advance larger than the ticket is *allowed*, and deliberately so:
         # the counter takes the money before anyone knows what the clothes will
@@ -193,6 +197,7 @@ class OrdersService:
                 customer_id=customer_id,
                 total_pieces=total_pieces,
                 received_by_id=actor.id,
+                received_at=moment,
             )
             try:
                 async with self.repository.savepoint():
@@ -251,7 +256,8 @@ class OrdersService:
     async def _price(
         self, data: OrderCreate | OrderUpdate, order_date: date, total_pieces: int
     ) -> PricedOrder:
-        service_types = await self.catalog.list_service_types()
+        # Retired services included: see `PriceBook.option`.
+        service_types = await self.catalog.list_service_types(include_inactive=True)
         prices = await self.catalog.list_prices_on(order_date)
         book = PriceBook(service_types, prices, order_date)
         # Every promotion, live or not, resolved against the *order's* date and
@@ -290,6 +296,7 @@ class OrdersService:
         customer_id: UUID,
         total_pieces: int,
         received_by_id: UUID,
+        received_at: datetime,
     ) -> Order:
         order = Order(
             order_date=order_date,
@@ -305,6 +312,7 @@ class OrdersService:
             discount_total=priced.discount_total,
             total=priced.total,
             received_by_id=received_by_id,
+            created_at=received_at,
         )
         if data.id is not None:
             order.id = data.id
@@ -344,7 +352,14 @@ class OrdersService:
         order.payments = (
             []
             if advance is None
-            else [_new_payment(advance, received_by_id=received_by_id, is_advance=True)]
+            else [
+                _new_payment(
+                    advance,
+                    received_by_id=received_by_id,
+                    is_advance=True,
+                    paid_at=received_at,
+                )
+            ]
         )
         return order
 
@@ -377,6 +392,9 @@ class OrdersService:
 
         if any(discount.is_manual for discount in data.discounts):
             self.identity.ensure_permission(actor, "orders.manual_discount")
+
+        if order.status is OrderStatus.READY and not data.charges:
+            self._refuse_unpriced(OrderStatus.READY)
 
         await self._check_garments(data)
         customer_id = order.customer_id
@@ -459,6 +477,15 @@ class OrdersService:
         fresh = await self.repository.get(order_id, refresh=True)
         return fresh or order, priced.warnings
 
+    @staticmethod
+    def _refuse_unpriced(status: OrderStatus) -> NoReturn:
+        """A ticket with no services is worth zero, and nobody meant "free".
+
+        The clothes can come in without them (Plan 0010 D1), but not leave: the
+        customer is told what was done and what it costs when it is ready.
+        """
+        raise ConflictError(f"An order with no services yet cannot be '{status}'.")
+
     def _ensure_editable(self, order: Order, *, actor: User) -> None:
         """The table of §7.3, which is about *who* may edit *when*.
 
@@ -537,12 +564,21 @@ class OrdersService:
             )
         if new_status not in ALLOWED_TRANSITIONS[order.status]:
             raise ConflictError(f"An order that is '{order.status}' cannot become '{new_status}'.")
+        if new_status is OrderStatus.READY and not order.charges:
+            self._refuse_unpriced(new_status)
 
         order.status = new_status
         await self.repository.commit()
         return order
 
-    async def deliver(self, order_id: UUID, data: OrderDeliver, *, actor: User) -> Order:
+    async def deliver(
+        self,
+        order_id: UUID,
+        data: OrderDeliver,
+        *,
+        actor: User,
+        occurred_at: datetime | None = None,
+    ) -> Order:
         """Hand the laundry back and close the ticket (§7.2).
 
         Any live state will do (`DELIVERABLE_FROM`): the counter registers the
@@ -554,16 +590,22 @@ class OrdersService:
             raise ConflictError(
                 f"An order that is '{order.status}' can no longer be delivered."
             )
-        # Today's lock, not the ticket's: clothes taken on Monday are still handed
-        # back on Wednesday after Monday is closed. What this would change is
-        # *today's* count of deliveries and, if money changes hands, today's
-        # income — so today is the day that has to still be open.
-        await ensure_open(self.closed_days, business_date())
+        if not order.charges:
+            self._refuse_unpriced(OrderStatus.DELIVERED)
+        # The lock of the day it was handed over, not the ticket's: clothes taken
+        # on Monday are still handed back on Wednesday after Monday is closed.
+        # What this would change is *that* day's count of deliveries and, if money
+        # changes hands, that day's income — so that is the day that has to still
+        # be open.
+        moment = await moment_on_the_books(self.closed_days, occurred_at)
+        await ensure_open(self.closed_days, business_date(moment))
 
         self._reconcile_garments(order, data)
 
         if data.payment is not None:
-            self._take_payment(order, data.payment, actor=actor, is_advance=False)
+            self._take_payment(
+                order, data.payment, actor=actor, is_advance=False, paid_at=moment
+            )
 
         if order.balance > 0:
             # Lending is a decision, not an oversight: an administrator may hand
@@ -572,8 +614,42 @@ class OrdersService:
             self.identity.ensure_permission(actor, "orders.deliver_unpaid")
 
         order.status = OrderStatus.DELIVERED
-        order.delivered_at = datetime.now(UTC)
+        order.delivered_at = moment
         order.delivered_by_id = actor.id
+        await self.repository.commit()
+        return order
+
+    async def reopen(self, order_id: UUID, *, actor: User) -> Order:
+        """Take back a delivery recorded by mistake.
+
+        The wrong ticket gets tapped, the customer comes back in from the street,
+        and until now the only way out was a boleta that said "delivered" while
+        its clothes hung on the rack. The clothes are in the shop again, washed,
+        so the ticket goes back to `ready`.
+
+        Only while the day it was delivered on is still open: past that point the
+        delivery is part of a sheet somebody already signed.
+
+        The money is not touched. A payment taken with the delivery is an event
+        of its own and is voided as one (`void_payment`), because "they paid but
+        the clothes stayed" is a thing that happens.
+        """
+        del actor
+        order = await self.get(order_id)
+        if order.status in DELIVERABLE_FROM:
+            # Same reasoning as `change_status`: a second tap, or a device that
+            # never got the answer. It is already where it was asked to go.
+            return order
+        if order.status is not OrderStatus.DELIVERED:
+            raise ConflictError(f"An order that is '{order.status}' was never delivered.")
+        if order.delivered_at is not None:
+            await ensure_open(self.closed_days, business_date(order.delivered_at))
+
+        for garment in order.garments:
+            garment.quantity_delivered = None
+        order.status = OrderStatus.READY
+        order.delivered_at = None
+        order.delivered_by_id = None
         await self.repository.commit()
         return order
 
@@ -599,7 +675,14 @@ class OrdersService:
                 )
             garment.quantity_delivered = returned
 
-    async def cancel(self, order_id: UUID, data: OrderCancel, *, actor: User) -> Order:
+    async def cancel(
+        self,
+        order_id: UUID,
+        data: OrderCancel,
+        *,
+        actor: User,
+        occurred_at: datetime | None = None,
+    ) -> Order:
         """Void a ticket, with the reason written down (§7.1)."""
         order = await self.get(order_id)
         if order.status not in CANCELLABLE_FROM:
@@ -613,14 +696,19 @@ class OrdersService:
         # own and the till has to show it; silently erasing the payment would
         # leave the drawer short with nothing to point at.
         order.status = OrderStatus.CANCELLED
-        order.cancelled_at = datetime.now(UTC)
+        order.cancelled_at = await moment_on_the_books(self.closed_days, occurred_at)
         order.cancelled_by_id = actor.id
         order.cancel_reason = data.reason
         await self.repository.commit()
         return order
 
     async def add_payment(
-        self, order_id: UUID, data: OrderPaymentCreate, *, actor: User
+        self,
+        order_id: UUID,
+        data: OrderPaymentCreate,
+        *,
+        actor: User,
+        occurred_at: datetime | None = None,
     ) -> Order:
         """Register money received against a ticket.
 
@@ -630,18 +718,51 @@ class OrdersService:
         order = await self.get(order_id)
         if order.status is OrderStatus.CANCELLED:
             raise ConflictError("A voided order takes no payments.")
-        # `paid_at` is now, so the money lands on today's sheet whatever the
-        # ticket's date: settling a Monday ticket on Wednesday is Wednesday's
-        # income (D1). Today is therefore the day that must still be open.
-        await ensure_open(self.closed_days, business_date())
+        # `paid_at` is when the money changed hands, so it lands on that day's
+        # sheet whatever the ticket's date: settling a Monday ticket on Wednesday
+        # is Wednesday's income (D1). Wednesday is therefore the day that must
+        # still be open.
+        moment = await moment_on_the_books(self.closed_days, occurred_at)
+        await ensure_open(self.closed_days, business_date(moment))
 
-        self._take_payment(order, data, actor=actor, is_advance=data.is_advance)
+        self._take_payment(
+            order, data, actor=actor, is_advance=data.is_advance, paid_at=moment
+        )
         await self.repository.commit()
         return order
 
+    async def void_payment(
+        self, order_id: UUID, payment_id: UUID, *, actor: User
+    ) -> OrderPayment:
+        """Take back a payment that never should have been written down.
+
+        For the mistyped amount and the wrong ticket — not for refunds. Handing
+        money back is a cash movement with its own line on the sheet; this says
+        the money was never there, so it is only possible while the day it was
+        written on is still open.
+        """
+        del actor
+        order = await self.get(order_id)
+        payment = next(
+            (row for row in order.payments if row.id == payment_id and row.deleted_at is None),
+            None,
+        )
+        if payment is None:
+            raise NotFoundError("That payment is not on this order.")
+        await ensure_open(self.closed_days, business_date(payment.paid_at))
+
+        payment.deleted_at = datetime.now(UTC)
+        await self.repository.commit()
+        return payment
+
     @staticmethod
     def _take_payment(
-        order: Order, data: OrderPaymentCreate, *, actor: User, is_advance: bool
+        order: Order,
+        data: OrderPaymentCreate,
+        *,
+        actor: User,
+        is_advance: bool,
+        paid_at: datetime,
     ) -> None:
         """Attach a payment, refusing to record more than is owed.
 
@@ -668,5 +789,7 @@ class OrdersService:
             raise ConflictError("That payment is already registered.")
 
         order.payments.append(
-            _new_payment(data, received_by_id=actor.id, is_advance=is_advance)
+            _new_payment(
+                data, received_by_id=actor.id, is_advance=is_advance, paid_at=paid_at
+            )
         )

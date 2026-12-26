@@ -29,8 +29,8 @@ El comando de desarrollo usa el CLI de FastAPI, no Uvicorn directamente.
 poetry run alembic upgrade head
 ```
 
-Después, siembra los datos de arranque. Todos los seeders son idempotentes, así que
-volver a correrlos no duplica nada:
+Después, siembra los datos de arranque. Todos los seeders son idempotentes: volver a
+correrlos no duplica nada ni regresa lo que el administrador haya cambiado desde la app:
 
 ```bash
 poetry run python -m scripts.seed_permissions

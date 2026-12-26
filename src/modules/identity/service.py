@@ -79,8 +79,10 @@ class IdentityService:
         )
         self.repository.add(user)
         await self.repository.commit()
-        await self.repository.refresh(user)
-        return user
+        # Read back with its roles and permissions: the answer to this request
+        # lists them, and reaching for them lazily on a fresh row is
+        # `MissingGreenlet` — a 500 for an account that had been created.
+        return await self.repository.get_user_with_access(user.id) or user
 
     async def login(
         self,
@@ -302,6 +304,22 @@ class IdentityService:
             await self.repository.revoke_all_sessions(user.id)
         await self.repository.commit()
         return self.user_summary_view(user)
+
+    async def set_user_password(self, user_id: UUID, new_password: str) -> None:
+        """Give an account a new password, for whoever forgot theirs.
+
+        The recovery code needs a mail or SMS provider to reach anybody, and this
+        shop has neither: the way back in is the person at the next counter. The
+        sessions go because a forgotten password and a stolen one look the same
+        from here.
+        """
+        user = await self.repository.get_user_with_access(user_id)
+        if user is None:
+            raise NotFoundError("User not found.")
+        user.password_hash = hash_password(new_password)
+        await self.repository.invalidate_reset_tokens(user.id)
+        await self.repository.revoke_all_sessions(user.id)
+        await self.repository.commit()
 
     def ensure_permission(self, user: User, permission_code: str) -> None:
         if not self.has_permission(user, permission_code):

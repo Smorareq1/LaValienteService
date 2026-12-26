@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.modules.expenses.models import Expense, ExpenseCategory, ExpenseStatus
@@ -39,6 +39,13 @@ class ExpensesRepository:
         category: ExpenseCategory | None = await self.session.scalar(statement)
         return category
 
+    async def get_category_by_code(self, code: str) -> ExpenseCategory | None:
+        statement = select(ExpenseCategory).where(
+            ExpenseCategory.code == code, ExpenseCategory.deleted_at.is_(None)
+        )
+        category: ExpenseCategory | None = await self.session.scalar(statement)
+        return category
+
     # -- expenses ----------------------------------------------------------
 
     async def list_expenses(
@@ -59,6 +66,18 @@ class ExpensesRepository:
         if employee_id is not None:
             statement = statement.where(Expense.employee_id == employee_id)
         statement = statement.order_by(Expense.expense_date.desc(), Expense.created_at)
+        return list((await self.session.scalars(statement)).all())
+
+    async def list_paid_on(self, day: date) -> list[Expense]:
+        """What left the drawer that day, whichever day it was owed from."""
+        statement = select(Expense).where(
+            Expense.deleted_at.is_(None),
+            Expense.status == ExpenseStatus.PAID,
+            or_(
+                Expense.paid_on == day,
+                and_(Expense.paid_on.is_(None), Expense.expense_date == day),
+            ),
+        )
         return list((await self.session.scalars(statement)).all())
 
     async def get_expense(self, expense_id: UUID) -> Expense | None:

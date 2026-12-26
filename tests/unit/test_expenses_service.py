@@ -18,6 +18,7 @@ from src.core.exceptions import ConflictError, NotFoundError, StaleVersionError
 from src.modules.expenses.models import (
     OVERTIME_CATEGORY,
     SUPPLY_PURCHASE_CATEGORY,
+    SUPPLY_PURCHASE_CODE,
     Expense,
     ExpenseCategory,
     ExpenseStatus,
@@ -64,6 +65,9 @@ class FakeExpensesRepository:
         wanted = name.strip().lower()
         return next((c for c in self.categories if c.name.strip().lower() == wanted), None)
 
+    async def get_category_by_code(self, code: str) -> ExpenseCategory | None:
+        return next((c for c in self.categories if c.code == code), None)
+
     async def list_expenses(
         self,
         *,
@@ -81,6 +85,9 @@ class FakeExpensesRepository:
             and (status is None or expense.status is status)
             and (employee_id is None or expense.employee_id == employee_id)
         ]
+
+    async def list_paid_on(self, day: date) -> list[Expense]:
+        return [e for e in self.expenses if e.deleted_at is None and e.drawer_date == day]
 
     async def get_expense(self, expense_id: UUID) -> Expense | None:
         return next(
@@ -254,7 +261,9 @@ class TestRecording:
 
     async def test_a_lot_that_does_not_exist_cannot_be_paid_for(self) -> None:
         service, repository, _, _ = make_service()
-        purchases = make_category(repository, SUPPLY_PURCHASE_CATEGORY)
+        # Renamed from the app: the code is what finds it.
+        purchases = make_category(repository, "Jabones y cloro")
+        purchases.code = SUPPLY_PURCHASE_CODE
 
         with pytest.raises(NotFoundError, match="lot"):
             await service.create_expense(
@@ -693,3 +702,150 @@ class TestTheDateLock:
         )
 
         assert read.expense_date == DAY
+
+
+class TestPayingLate:
+    """Owed one day, paid another: the cost stays and the cash moves."""
+
+    OWED = DAY
+    TODAY = date(2026, 7, 23)
+
+    @pytest.fixture(autouse=True)
+    def _today(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("src.modules.expenses.service.business_date", lambda: self.TODAY)
+
+    async def owed(
+        self, *closed: date, status: ExpenseStatus = ExpenseStatus.PENDING
+    ) -> tuple[ExpensesService, UUID]:
+        service, repository, _, _ = make_service()
+        upkeep = make_category(repository, "Mantenimiento de equipo")
+        expense = await service.create_expense(
+            ExpenseCreate(
+                expense_date=self.OWED,
+                category_id=upkeep.id,
+                concept="Técnico de la secadora",
+                amount=Decimal("180.00"),
+                status=status,
+            ),
+            actor=ACTOR,
+        )
+        service.closed_days = FakeClosedDays(*closed)
+        return service, expense.id
+
+    async def test_the_cash_comes_out_of_the_day_it_was_paid(self) -> None:
+        service, expense_id = await self.owed()
+
+        read = await service.update_expense(
+            expense_id, ExpenseUpdate(status=ExpenseStatus.PAID, paid_on=self.TODAY)
+        )
+
+        assert read.paid_on == self.TODAY
+        assert await service.expenses_total(self.OWED) == Decimal("180.00")
+        assert (await service.paid_expenses(self.OWED)).cash == Decimal("0.00")
+        assert await service.expenses_total(self.TODAY) == Decimal("0.00")
+        assert (await service.paid_expenses(self.TODAY)).cash == Decimal("180.00")
+        assert await service.pending_total(self.OWED) == Decimal("0.00")
+
+    async def test_it_can_be_paid_after_its_own_day_was_closed(self) -> None:
+        """Saturday's sheet already counted the cost. Refusing this left every
+        late payment of a closed day owed for ever."""
+        service, expense_id = await self.owed(DAY)
+
+        read = await service.update_expense(
+            expense_id,
+            # The whole row, the way a device sends it.
+            ExpenseUpdate(
+                expense_date=self.OWED,
+                concept="Técnico de la secadora",
+                amount=Decimal("180.00"),
+                method=PaymentMethod.TRANSFER,
+                status=ExpenseStatus.PAID,
+                paid_on=self.TODAY,
+            ),
+        )
+
+        assert read.status is ExpenseStatus.PAID
+        assert (await service.paid_expenses(self.TODAY)).transfer == Decimal("180.00")
+
+    async def test_its_amount_still_belongs_to_the_closed_day(self) -> None:
+        service, expense_id = await self.owed(DAY)
+
+        with pytest.raises(ConflictError, match="2026-07-18 is already closed"):
+            await service.update_expense(
+                expense_id,
+                ExpenseUpdate(status=ExpenseStatus.PAID, amount=Decimal("150.00")),
+            )
+
+    async def test_a_client_that_does_not_say_when_means_today(self) -> None:
+        service, expense_id = await self.owed()
+
+        read = await service.update_expense(expense_id, ExpenseUpdate(status=ExpenseStatus.PAID))
+
+        assert read.paid_on == self.TODAY
+
+    async def test_paid_on_its_own_day_needs_no_date(self) -> None:
+        service, expense_id = await self.owed()
+
+        read = await service.update_expense(
+            expense_id, ExpenseUpdate(status=ExpenseStatus.PAID, paid_on=self.OWED)
+        )
+
+        assert read.paid_on is None
+        assert (await service.paid_expenses(self.OWED)).cash == Decimal("180.00")
+
+    @pytest.mark.parametrize("claimed", [date(2026, 7, 20), date(2027, 1, 1)])
+    async def test_a_day_it_could_not_have_been_paid_on_becomes_today(self, claimed: date) -> None:
+        """One already closed while the phone had no signal, or one that has not
+        happened. The money left all the same."""
+        service, expense_id = await self.owed(date(2026, 7, 20))
+
+        read = await service.update_expense(
+            expense_id, ExpenseUpdate(status=ExpenseStatus.PAID, paid_on=claimed)
+        )
+
+        assert read.paid_on == self.TODAY
+
+    async def test_it_is_refused_once_today_is_closed(self) -> None:
+        service, expense_id = await self.owed(DAY, self.TODAY)
+
+        with pytest.raises(ConflictError, match="2026-07-23 is already closed"):
+            await service.update_expense(expense_id, ExpenseUpdate(status=ExpenseStatus.PAID))
+
+    async def test_owed_again_leaves_the_drawer_it_came_out_of(self) -> None:
+        service, expense_id = await self.owed()
+        await service.update_expense(expense_id, ExpenseUpdate(status=ExpenseStatus.PAID))
+
+        read = await service.update_expense(
+            expense_id, ExpenseUpdate(status=ExpenseStatus.PENDING)
+        )
+
+        assert read.paid_on is None
+        assert (await service.paid_expenses(self.TODAY)).cash == Decimal("0.00")
+
+    async def test_the_drawer_it_came_out_of_is_locked_too(self) -> None:
+        """Paid out of the 20th and the 20th is filed: neither how it was paid nor
+        the payment itself can change, though the day it was owed is open."""
+        service, expense_id = await self.owed()
+        paid = date(2026, 7, 20)
+        await service.update_expense(
+            expense_id, ExpenseUpdate(status=ExpenseStatus.PAID, paid_on=paid)
+        )
+        service.closed_days = FakeClosedDays(paid)
+
+        with pytest.raises(ConflictError, match="2026-07-20 is already closed"):
+            await service.update_expense(
+                expense_id, ExpenseUpdate(method=PaymentMethod.TRANSFER)
+            )
+        with pytest.raises(ConflictError, match="2026-07-20 is already closed"):
+            await service.void_expense(expense_id, ExpenseVoid(reason="Duplicado"), actor=ACTOR)
+
+        read = await service.update_expense(expense_id, ExpenseUpdate(observations="Factura 88"))
+        assert read.observations == "Factura 88"
+
+    async def test_moving_a_paid_one_to_another_day_moves_its_cash_with_it(self) -> None:
+        service, expense_id = await self.owed(status=ExpenseStatus.PAID)
+
+        await service.update_expense(expense_id, ExpenseUpdate(expense_date=date(2026, 7, 19)))
+
+        assert (await service.paid_expenses(self.OWED)).cash == Decimal("0.00")
+        assert (await service.paid_expenses(date(2026, 7, 19))).cash == Decimal("180.00")

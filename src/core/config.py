@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     notifications_backend: str = "console"
 
     #: Origins allowed to call this API *from a browser*. Empty by default and
-    #: that is the right answer today: the Flutter app is not a browser and no
+    #: that is the right answer today: the Android app is not a browser and no
     #: same-origin rule applies to it. Empty means no CORS headers at all, which
     #: is stricter than sending permissive ones "just in case"; the day there is
     #: a web screen, this variable is what turns it on.
@@ -98,6 +98,10 @@ class Settings(BaseSettings):
             decoded: object = json.loads(text)
             return decoded
         return [item.strip() for item in text.split(",") if item.strip()]
+
+    #: The largest APK `POST /app/releases` takes. The app weighs 13 MB; the room
+    #: is for it to grow, not for a debug build published by mistake.
+    app_release_max_mb: int = Field(default=60, gt=0, le=200)
 
     @property
     def media_max_image_bytes(self) -> int:

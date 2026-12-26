@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Any
 from uuid import UUID, uuid4
 
 from src.core.business_time import business_date
@@ -12,6 +13,7 @@ from src.modules.daily_close.lock import ClosedDays, ensure_open
 from src.modules.daily_close.totals import Split
 from src.modules.expenses.models import (
     SUPPLY_PURCHASE_CATEGORY,
+    SUPPLY_PURCHASE_CODE,
     Expense,
     ExpenseCategory,
     ExpenseStatus,
@@ -32,6 +34,16 @@ from src.modules.orders.models import PaymentMethod
 from src.modules.staff.repository import StaffRepository
 
 ZERO = Decimal("0.00")
+
+#: What decides which sheets an expense is on, and with how much.
+_ON_THE_SHEET = ("expense_date", "amount", "method", "status", "paid_on")
+
+#: The part of an expense that belongs to the day it was paid, not to the one it
+#: was owed: none of these changes what the owing day cost.
+_HOW_IT_WAS_PAID = {"method", "status", "paid_on"}
+
+#: What may be left blank. Anything else sent as null is a field not being changed.
+_CLEARABLE = {"observations", "paid_on"}
 
 
 class ExpensesService:
@@ -202,29 +214,90 @@ class ExpensesService:
                 f"(current version is {expense.version})."
             )
         changes = data.model_dump(exclude_unset=True)
-
-        # Both dates, and in this order (D9): the day it is leaving must be open
-        # to lose it, and the day it is moving to must be open to gain it.
-        # Checking only one would let a closed day be balanced by dragging an
-        # expense across the line.
-        await ensure_open(self.closed_days, expense.expense_date)
-        moved_to = changes.get("expense_date")
-        if moved_to is not None and moved_to != expense.expense_date:
-            await ensure_open(self.closed_days, moved_to)
-
-        category = None
-        if changes.get("category_id") is not None:
-            category = await self._require_category(changes["category_id"], must_be_active=True)
         if changes.get("amount") is not None:
             changes["amount"] = money(changes["amount"])
         if changes.get("concept") is not None:
             changes["concept"] = changes["concept"].strip()
+        await self._settle(expense, changes)
+        # A device sends the whole row back. What matters to the lock is what is
+        # actually different, not what was mentioned.
+        changes = {
+            field: value
+            for field, value in changes.items()
+            if getattr(expense, field) != value and (value is not None or field in _CLEARABLE)
+        }
+
+        category = None
+        if changes.get("category_id") is not None:
+            category = await self._require_category(changes["category_id"], must_be_active=True)
+
+        for day in self._days_touched(expense, changes):
+            await ensure_open(self.closed_days, day)
 
         for field, value in changes.items():
             setattr(expense, field, value)
 
         await self.repository.commit()
         return await self._read_one(expense, category)
+
+    async def _settle(self, expense: Expense, changes: dict[str, Any]) -> None:
+        """Work out which day's drawer the money comes out of.
+
+        An expense left owed is paid on another day, often after its own was
+        closed. The cost stays where it was; what moves is the cash. So paying it
+        records *when*, and a client that does not say means now.
+        """
+        status = changes.get("status") or expense.status
+        if status is ExpenseStatus.PENDING:
+            changes["paid_on"] = None
+            return
+
+        today = business_date()
+        paid_on = changes.get("paid_on", expense.paid_on)
+        if not expense.is_paid:
+            # Being paid right now. The device's word on the day is taken while it
+            # can be, as with a ticket's payment: the money did leave, and
+            # refusing it over its date would leave it out of every drawer.
+            paid_on = paid_on or today
+            if paid_on > today or (
+                self.closed_days is not None and await self.closed_days.is_closed(paid_on)
+            ):
+                paid_on = today
+        owed_on = changes.get("expense_date") or expense.expense_date
+        changes["paid_on"] = None if paid_on == owed_on else paid_on
+
+    @staticmethod
+    def _days_touched(expense: Expense, changes: dict[str, Any]) -> list[date]:
+        """The sheets a correction would alter, every one of which must be open (D9).
+
+        An expense sits on two: the day it was owed, which counts what it cost,
+        and the day it was paid, which counts the cash. For each, both ends — the
+        day losing it and the day gaining it. Checking only one would let a closed
+        day be balanced by dragging an expense across the line.
+
+        Settling one is the case that touches a single sheet: Saturday already
+        counted what it owed, and only today's drawer has fewer notes in it.
+        """
+        days: list[date] = []
+        after = {field: changes.get(field, getattr(expense, field)) for field in _ON_THE_SHEET}
+
+        if changes.keys() - _HOW_IT_WAS_PAID:
+            days += [expense.expense_date, after["expense_date"]]
+
+        def drawer(day: date | None, amount: Decimal, method: PaymentMethod) -> tuple[Any, ...]:
+            return (day, amount, method) if day is not None else (None,)
+
+        paid_after = (
+            after["paid_on"] or after["expense_date"]
+            if after["status"] is ExpenseStatus.PAID
+            else None
+        )
+        before = expense.drawer_date
+        if drawer(before, expense.amount, expense.method) != drawer(
+            paid_after, after["amount"], after["method"]
+        ):
+            days += [day for day in (before, paid_after) if day is not None]
+        return list(dict.fromkeys(days))
 
     async def void_expense(
         self, expense_id: UUID, data: ExpenseVoid, *, actor: User
@@ -237,6 +310,8 @@ class ExpensesService:
         """
         expense = await self.get_expense(expense_id)
         await ensure_open(self.closed_days, expense.expense_date)
+        if expense.drawer_date is not None:
+            await ensure_open(self.closed_days, expense.drawer_date)
         expense.deleted_at = datetime.now(UTC)
         expense.voided_by_id = actor.id
         expense.void_reason = data.reason
@@ -282,16 +357,24 @@ class ExpensesService:
         """
         return self._sum(await self.repository.list_expenses(expense_date=on_date))
 
+    async def pending_total(self, on_date: date) -> Decimal:
+        """What that day left owing and nobody has paid yet."""
+        return self._sum(
+            await self.repository.list_expenses(
+                expense_date=on_date, status=ExpenseStatus.PENDING
+            )
+        )
+
     async def paid_expenses(self, on_date: date) -> Split:
         """What actually left, split by method — the other half of the arqueo.
 
         Deliberately not the same set as `expenses_total`: money still owed
         never came out of the drawer, and counting it against the cash would
-        leave whoever counts the box looking for notes that are still there.
+        leave whoever counts the box looking for notes that are still there. The
+        opposite also happens — Saturday's technician paid today is not today's
+        cost, and it is today's cash.
         """
-        expenses = await self.repository.list_expenses(
-            expense_date=on_date, status=ExpenseStatus.PAID
-        )
+        expenses = await self.repository.list_paid_on(on_date)
         return Split.of((expense.amount, expense.method) for expense in expenses)
 
     # -- booked by other modules -------------------------------------------
@@ -315,7 +398,7 @@ class ExpensesService:
         purchase saved without its stock, or stock without the money that paid
         for it, is worse than a request that failed.
         """
-        category = await self.repository.get_category_by_name(SUPPLY_PURCHASE_CATEGORY)
+        category = await self.repository.get_category_by_code(SUPPLY_PURCHASE_CODE)
         if category is None:
             raise ConflictError(
                 f"There is no '{SUPPLY_PURCHASE_CATEGORY}' category to book the purchase under."
@@ -382,6 +465,7 @@ class ExpensesService:
             amount=expense.amount,
             method=expense.method,
             status=expense.status,
+            paid_on=expense.paid_on,
             employee_id=expense.employee_id,
             employee_name=employee_name,
             attendance_record_id=expense.attendance_record_id,

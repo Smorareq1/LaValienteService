@@ -108,6 +108,8 @@ CATALOG: tuple[PermissionSpec, ...] = (
     # Not in the plans' tables: device revocation (Plan 0004 D11) needs a
     # permission of its own and it is squarely an administrator's call.
     PermissionSpec("sync.devices", "manage", "List and revoke synchronization devices", False),
+    # Plan 0009. What gets published here is offered to every phone in the shop.
+    PermissionSpec("app_releases", "publish", "Publish a new version of the app", False),
     PermissionSpec("authorization.permissions", "manage", "Create dynamic permissions", False),
     PermissionSpec(
         "authorization.roles", "manage", "Create roles and assign their permissions", False

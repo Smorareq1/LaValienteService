@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from src.api.v1.endpoints import (
+    app_releases,
     auth,
     authorization,
     catalog,
@@ -17,6 +18,7 @@ from src.api.v1.endpoints import (
 )
 
 api_router = APIRouter()
+api_router.include_router(app_releases.router)
 api_router.include_router(auth.router)
 api_router.include_router(authorization.router)
 api_router.include_router(catalog.router)

@@ -170,6 +170,19 @@ async def deliver_order(
 
 
 @router.post(
+    "/{order_id}/reopen",
+    response_model=OrderRead,
+    dependencies=[Depends(require_permission("orders.deliver"))],
+)
+async def reopen_order(
+    order_id: UUID, service: OrdersServiceDependency, user: CurrentUser
+) -> OrderRead:
+    """Take back a delivery recorded by mistake, while that day is still open."""
+    order = await service.reopen(order_id, actor=user)
+    return OrderRead.model_validate(order)
+
+
+@router.post(
     "/{order_id}/cancel",
     response_model=OrderRead,
     dependencies=[Depends(require_permission("orders.cancel"))],
@@ -194,3 +207,14 @@ async def add_order_payment(
     """Register money received. Returns the whole ticket, balance included."""
     order = await service.add_payment(order_id, data, actor=user)
     return OrderRead.model_validate(order)
+
+@router.delete(
+    "/{order_id}/payments/{payment_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_permission("orders.collect_payment"))],
+)
+async def void_order_payment(
+    order_id: UUID, payment_id: UUID, service: OrdersServiceDependency, user: CurrentUser
+) -> None:
+    """Take back a payment recorded by mistake, while that day is still open."""
+    await service.void_payment(order_id, payment_id, actor=user)

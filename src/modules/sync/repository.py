@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import ResourceClosedError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.mixins import SYNC_SEQ_SEQUENCE_NAME
+from src.core.mixins import SYNC_FEED_LOCK_KEY, SYNC_SEQ_SEQUENCE_NAME
 from src.modules.sync.models import SyncDevice, SyncOperation
 from src.modules.sync.registry import FEED_ENTITIES, FeedEntity
 
@@ -64,6 +67,10 @@ class SyncRepository:
         full" from "there is more after it" even when a single table supplies the
         whole page.
         """
+        # Wait for whoever is mid-write: see `SYNC_FEED_LOCK_KEY`. Released with
+        # the transaction, a few milliseconds from now.
+        await self.session.execute(select(func.pg_advisory_xact_lock(SYNC_FEED_LOCK_KEY)))
+
         collected: list[tuple[FeedEntity, SyncableRow]] = []
         for entity in FEED_ENTITIES:
             model = entity.model
@@ -79,6 +86,29 @@ class SyncRepository:
 
         collected.sort(key=lambda pair: pair[1].sync_seq)
         return collected
+
+    @asynccontextmanager
+    async def all_or_nothing(self) -> AsyncIterator[None]:
+        """Run one operation so that refusing it leaves nothing behind.
+
+        The domain services change rows as they check them: `deliver` counts the
+        garments back and takes the payment before it finds out the account may
+        not hand clothes over on credit. Over HTTP that is harmless, because the
+        refused request never commits. Here the refusal itself is written down,
+        and that commit used to carry the half-made changes with it — a rejected
+        delivery that left its money in the books.
+
+        A savepoint and not a rollback: only what this operation touched has to
+        go, and the user and the device of the batch are still needed.
+        """
+        savepoint = await self.session.begin_nested()
+        try:
+            yield
+        except Exception:
+            # Already closed when the service had committed before failing.
+            with suppress(ResourceClosedError):
+                await savepoint.rollback()
+            raise
 
     def add(self, instance: object) -> None:
         self.session.add(instance)
