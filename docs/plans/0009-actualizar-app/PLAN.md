@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Estado** | ✔️ Implementado (falta la primera publicación en producción) |
+| **Estado** | ✔️ Implementado |
 | **Fecha** | 2026-12-24 |
 | **Módulos afectados** | `app_releases` (nuevo), `identity` (un permiso), APP (`APP/native`, `APP/publicar.ps1`) |
 | **Depende de** | [Plan 0008](../0008-app-nativa-ux/PLAN.md) |
@@ -79,3 +79,4 @@ que haber dos copias fuera de la computadora.
 | Fecha | Cambio |
 |---|---|
 | 2026-12-24 | Versión inicial, implementada |
+| 2026-12-26 | Primera publicación en producción: 2.0.0 |

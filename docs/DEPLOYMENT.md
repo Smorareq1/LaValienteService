@@ -55,10 +55,14 @@ desarrollo (5433) y con una instalación local (5432).
 
 ### 2. Base de datos
 
-**+ New → Database → PostgreSQL** dentro del mismo entorno. Railway la
-administra: respaldos, versiones y parches no son tuyos. No la levantes desde un
-Dockerfile — un Postgres propio en un contenedor sin respaldos es la peor parte
-de este despliegue esperando a fallar.
+**+ New → Database → PostgreSQL** dentro del mismo entorno. Dos cosas que no
+vienen resueltas:
+
+- **Los respaldos son solo del plan Pro.** En Hobby no hay automáticos ni manuales:
+  Railway responde «only available for Pro workspaces». Mientras tanto hay que sacar
+  la copia por fuera (ver *Sacar una copia de la base*).
+- **Que no se duerma.** En **Settings → Deploy**, *Serverless* tiene que estar
+  apagado en Postgres. Dormida, la primera petición del día falla mientras despierta.
 
 ### 3. Volumen (antes del primer despliegue)
 
@@ -172,6 +176,32 @@ réplicas, no procesos adentro: cada worker abre su propio pool de SQLAlchemy
 contra Postgres mucho más rápido de lo que uno espera. Para el volumen de una
 lavandería, un worker sobra; si alguna vez hace falta más, sube `numReplicas`
 antes que `WEB_CONCURRENCY` y vigila el límite de conexiones de la base.
+
+### Sacar una copia de la base
+
+Con la CLI de Railway y una llave registrada (`railway ssh keys add`):
+
+```bash
+railway ssh --service Postgres -- 'pg_dump -U $PGUSER -d $PGDATABASE -Fc | base64 -w0' | base64 -d > copia.dump
+```
+
+Una copia que nadie ha restaurado no es una copia: pruébala con `pg_restore` en la
+base de desarrollo. Tiene datos de clientes, así que no va en ningún repositorio.
+
+### Desplegar cuando no arranca solo
+
+Un merge a `main` tendría que desplegar sin ayuda. El 2026-12-26, después de haber
+tenido el servicio apagado, no lo hizo. Se lanza a mano y toma lo último de `main`:
+
+```bash
+railway redeploy --service LaValienteService --from-source --yes
+```
+
+### Rehacer la base con el servicio arriba
+
+Después de borrar y migrar el esquema hay que reiniciar el servicio de la API. Las
+conexiones abiertas recuerdan las tablas viejas y responden 500
+(`InvalidCachedStatementError`).
 
 ### Publicar una versión de la app
 
